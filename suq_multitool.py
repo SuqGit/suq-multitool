@@ -1,0 +1,5718 @@
+#!/usr/bin/env python3
+"""Fast resumable downloader for transfer.it shares.
+
+transfer.it stores files on MEGA's CDN, AES-CTR encrypted. A normal browser
+or wget save is ciphertext. This script lists the share, pulls each file
+over several HTTP connections, decrypts on the fly, and can resume.
+
+    python transferit_download.py
+    python transferit_download.py -o D:\\incoming
+
+On Windows a folder picker opens so you can choose the export folder.
+Pass -o to skip the picker. The last folder is remembered.
+
+This share is ~538 mkv files / ~700 GB. MEGA's CDN, not your disk, is the
+bottleneck. Start with the defaults; if you see HTTP 509, lower --conns.
+"""
+
+from __future__ import annotations
+
+import queue
+import re
+import argparse
+import base64
+import hashlib
+import json
+import os
+import struct
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+API = "https://bt7.api.mega.co.nz/cs"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
+DEFAULT_URL = ""
+
+APP_VERSION = "1.4.0"
+FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
+UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
+UPDATE_REFRESH: list = []  # callbacks (Settings status line) run when a check finishes
+
+
+def _ver_key(v: str):
+    try:
+        return tuple(int(p) for p in str(v).strip().lstrip("vV").split("."))
+    except ValueError:
+        return (0,)
+
+
+def fetch_update_feed() -> dict | None:
+    """Download version.json via _dl (which has the SSL fallback chain)."""
+    import tempfile
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
+            tmp = Path(tf.name)
+        _dl(FEED_URL, tmp, lambda m: None)
+        data = json.loads(tmp.read_text(encoding="utf-8"))
+        tmp.unlink(missing_ok=True)
+        if isinstance(data, dict) and data.get("version"):
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def check_update() -> dict:
+    """Fetch the feed and compare. Returns UPDATE state."""
+    data = fetch_update_feed()
+    UPDATE["checked"] = True
+    UPDATE["ok"] = data is not None
+    if data:
+        UPDATE["version"] = str(data.get("version", ""))
+        UPDATE["url"] = data.get("url", "")
+        UPDATE["notes"] = data.get("notes", "")
+        UPDATE["available"] = bool(UPDATE["url"]) and _ver_key(UPDATE["version"]) > _ver_key(APP_VERSION)
+    else:
+        UPDATE["available"] = False
+    return UPDATE
+
+
+def do_update(root) -> None:
+    """Download the newer exe next to this one, verify it, swap, relaunch."""
+    import subprocess
+    from tkinter import messagebox
+
+    if not getattr(sys, "frozen", False):
+        # running as a script: nothing to swap, just open the releases page
+        import webbrowser
+        webbrowser.open("https://github.com/SuqGit/suq-multitool/releases")
+        toast("Opened the releases page (script mode has no self-update)", "info")
+        return
+
+    if not UPDATE.get("available"):
+        messagebox.showinfo("Update", f"You are on the latest version ({APP_VERSION}).")
+        return
+    if not messagebox.askyesno(
+            "Update", f"Update to version {UPDATE['version']}?\n\nThe app will close and reopen itself."):
+        return
+
+    cur = Path(sys.executable)
+    new = cur.with_name(cur.name + ".new")
+    old = cur.with_name(cur.name + ".old")
+
+    def work() -> None:
+        try:
+            toast(f"Downloading {UPDATE['version']}...", "info")
+            _dl(UPDATE["url"], new, lambda m: None)
+            blob = new.read_bytes()[:2]
+            if blob != b"MZ" or new.stat().st_size < 1_000_000:
+                raise OSError("downloaded file is not a valid Windows exe")
+            # swap: rename the running exe (allowed on Windows), move the new
+            # one into place, relaunch, then exit.
+            old.unlink(missing_ok=True)
+            cur.rename(old)
+            try:
+                os.replace(new, cur)
+                subprocess.Popen([str(cur)])
+            except OSError:
+                old.rename(cur)  # put ourselves back
+                raise
+            root.after(0, root.destroy)
+        except Exception as exc:  # noqa: BLE001
+            toast(f"Update failed: {exc}", "fail")
+            try:
+                new.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def _cleanup_old_exe() -> None:
+    """Remove leftover .old/.new files from previous update attempts."""
+    if not getattr(sys, "frozen", False):
+        return
+    cur = Path(sys.executable)
+    for suffix in (".old", ".new"):
+        leftover = cur.with_name(cur.name + suffix)
+        try:
+            leftover.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+# Where per-user data lives. Frozen (portable exe) -> next to the .exe so
+# settings and the links index persist. Script mode -> next to the script.
+if getattr(sys, "frozen", False):
+    APP_DIR = Path(sys.executable).resolve().parent
+else:
+    APP_DIR = Path(__file__).resolve().parent
+
+# --- theme (dark / light) ------------------------------------------------------
+
+THEMES = {
+    "dark": {
+        "bg": "#1c1c1c",
+        "entry": "#2a2a2a",
+        "fg": "#f2f2f2",
+        "log": "#111111",
+        "log_fg": "#d8d8d8",
+        "accent": "#3d8bfd",
+        "hilite": "#444444",
+        "disabled": "#8a8a8a",
+        "hover": "#3a3a3a",
+        "odd": "#1a1a1a",
+        "tree": "#111111",
+        "expired": "#ff6b6b",
+        "warn": "#ffb86c",
+    },
+    "light": {
+        "bg": "#f0f0f0",
+        "entry": "#ffffff",
+        "fg": "#1a1a1a",
+        "log": "#ffffff",
+        "log_fg": "#1a1a1a",
+        "accent": "#0b63ce",
+        "hilite": "#c9c9c9",
+        "disabled": "#9a9a9a",
+        "hover": "#e2e2e2",
+        "odd": "#e8e8e8",
+        "tree": "#ffffff",
+        "expired": "#c62828",
+        "warn": "#b26a00",
+    },
+}
+
+theme_name = "dark"
+accent_name = "default"  # "default" = theme's own accent, otherwise a key in ACCENTS
+APP_ROOT = None
+THEME_BUTTONS: list = []
+THEME_LABELS: list = []  # (StringVar, prefix) pairs kept in sync by toggle_theme
+ACCENT_BUTTONS: list = []  # accent picker buttons, refreshed on accent change
+
+ACCENTS = {
+    "blue": "#3d8bfd",
+    "green": "#2ecc71",
+    "purple": "#9b59b6",
+    "orange": "#e67e22",
+    "red": "#e74c3c",
+    "teal": "#17a2b8",
+    "pink": "#e84393",
+    "yellow": "#d4a017",
+}
+
+
+def _load_accent() -> None:
+    global accent_name
+    try:
+        saved = (APP_DIR / ".accent.txt").read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return
+    if saved in ACCENTS:
+        accent_name = saved
+
+
+_load_accent()
+
+
+def refresh_accents() -> None:
+    for btn in ACCENT_BUTTONS:
+        try:
+            key = btn._suq_accent_key
+        except AttributeError:
+            continue
+        try:
+            btn.configure(text=("• " if key == accent_name else "") + key.capitalize())
+        except Exception:
+            pass
+
+
+def set_accent(key: str) -> None:
+    global accent_name
+    if key not in ACCENTS:
+        return
+    accent_name = key
+    try:
+        (APP_DIR / ".accent.txt").write_text(key, encoding="utf-8")
+    except OSError:
+        pass
+    if APP_ROOT is not None:
+        retint(APP_ROOT)
+    refresh_accents()
+
+
+# --- settings (persisted across runs) -----------------------------------------
+
+SETTINGS_DEFAULTS = {
+    "ti_files": 1, "ti_conns": 2, "ti_limit": 0.0, "ti_folder": "",
+    "ytdlp_fmt": "Best video", "ytdlp_subs": False, "ytdlp_template": "",
+    "links_expiry": 90, "links_confirm_remove": True,
+    "sleep_guard": True, "close_to_tray": False, "session_report": True,
+    "tc_token": "",
+}
+SETTINGS_PATH = (APP_DIR / ".settings.json")
+_settings_cache: dict | None = None
+
+
+def load_settings() -> dict:
+    global _settings_cache
+    if _settings_cache is None:
+        data = dict(SETTINGS_DEFAULTS)
+        try:
+            saved = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                data.update({k: v for k, v in saved.items() if k in SETTINGS_DEFAULTS})
+        except (OSError, json.JSONDecodeError):
+            pass
+        _settings_cache = data
+    return _settings_cache
+
+
+def save_setting(key: str, value) -> None:
+    data = load_settings()
+    data[key] = value
+    try:
+        SETTINGS_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _toast_root():
+    """Lazily create the hidden host window for toasts."""
+    global _toast_host
+    if _toast_host is None or not _toast_host.winfo_exists():
+        import tkinter as tk
+        _toast_host = tk.Tk()
+        _toast_host.withdraw()
+        _toast_host.overrideredirect(True)
+        _toast_host.attributes("-topmost", True)
+    return _toast_host
+
+
+_toast_host = None
+_TOAST_STYLE = None
+
+
+def toast(message: str, kind: str = "ok", seconds: int = 4) -> None:
+    """Small fade-in popup in the bottom-right corner. Never blocks."""
+    MINI["status_text"] = message
+    try:
+        import tkinter as tk
+        from tkinter import ttk
+
+        root = _toast_root()
+        style = ttk.Style(root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        if _TOAST_STYLE is None:
+            style.configure("Toast.TLabel", padding=(14, 10), font=("Segoe UI", 11))
+            _TOAST_STYLE = True
+
+        win = tk.Toplevel(root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        bg = {"ok": "#1e7e34", "fail": "#b02a37", "info": T("accent")}.get(kind, T("accent"))
+        win.configure(bg=bg)
+        lbl = ttk.Label(win, text=message, style="Toast.TLabel")
+        lbl.configure(background=bg, foreground="#ffffff")
+        lbl.pack(padx=2, pady=2)
+        win.update_idletasks()
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        win.geometry(f"+{sw - w - 30}+{sh - h - 60}")
+        win.after(seconds * 1000, win.destroy)
+    except Exception:
+        pass
+
+# --- session stats (#18) ------------------------------------------------------
+
+SESSION = {"start": time.time(), "files": 0, "bytes": 0, "failed": 0}
+
+
+def session_note(ok: bool, size: int = 0) -> None:
+    if ok:
+        SESSION["files"] += 1
+        SESSION["bytes"] += int(size or 0)
+    else:
+        SESSION["failed"] += 1
+
+
+def show_session_report(root) -> None:
+    """Summary of this run: files, data, speed, failures. Shown on quit."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    dur = max(1.0, time.time() - SESSION["start"])
+    avg = SESSION["bytes"] / dur
+    lines = [
+        f"Session length:  {dur / 60:.0f} min",
+        f"Files done:      {SESSION['files']}",
+        f"Data moved:      {_fmt(SESSION['bytes'])}",
+        f"Average speed:   {_fmt(avg)}/s",
+        f"Failures:        {SESSION['failed']}",
+    ]
+    text = "\n".join(lines)
+    win = tk.Toplevel(root)
+    win.title("Session report")
+    win.configure(bg=T("bg"))
+    box = ttk.Frame(win, padding=14)
+    box.pack(fill="both", expand=True)
+    ttk.Label(box, text="This session", font=("Segoe UI", 13, "bold")).pack(anchor="w")
+    txt = tk.Text(box, height=6, width=44, background=T("entry"), foreground=T("fg"),
+                  relief="flat", font=("Consolas", 10))
+    txt.insert("1.0", text)
+    txt.configure(state="disabled")
+    txt.pack(pady=(8, 10), fill="x")
+
+    def copy_summary() -> None:
+        win.clipboard_clear()
+        win.clipboard_append(text)
+        toast("Session summary copied", "ok")
+
+    row = ttk.Frame(box)
+    row.pack()
+    ttk.Button(row, text="Copy summary", command=copy_summary).pack(side="left")
+    ttk.Button(row, text="Quit", command=root.destroy).pack(side="left", padx=8)
+    win.protocol("WM_DELETE_WINDOW", root.destroy)
+
+
+def quit_app(root) -> None:
+    """Close the app, showing the session report first if anything happened."""
+    if load_settings().get("session_report", True) and (SESSION["files"] or SESSION["failed"]):
+        show_session_report(root)
+    else:
+        root.destroy()
+
+
+# --- sleep guard (#4): keep Windows awake while transfers run -----------------
+
+class _SleepGuard:
+    """Set ES_CONTINUOUS|ES_SYSTEM_REQUIRED from a worker thread while at
+    least one transfer is running, so big downloads are not interrupted by
+    sleep. Honors the 'sleep_guard' setting."""
+
+    def __init__(self) -> None:
+        self._n = 0
+        self._thr: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+
+    def _loop(self) -> None:
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            while not self._stop.is_set():
+                k32.SetThreadExecutionState(0x80000000 | 0x00000001)
+                self._stop.wait(60)
+        except Exception:
+            pass
+        finally:
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+            except Exception:
+                pass
+
+    def enable(self) -> None:
+        if os.name != "nt":
+            return
+        try:
+            if not load_settings().get("sleep_guard", True):
+                return
+        except Exception:
+            return
+        with self._lock:
+            self._n += 1
+            if self._n == 1:
+                self._stop.clear()
+                self._thr = threading.Thread(target=self._loop, daemon=True)
+                self._thr.start()
+
+    def disable(self) -> None:
+        if os.name != "nt":
+            return
+        with self._lock:
+            self._n = max(0, self._n - 1)
+            if self._n == 0:
+                self._stop.set()
+
+
+SLEEP_GUARD = _SleepGuard()
+
+
+def guarded(fn):
+    """Wrap a worker function so the sleep guard is held while it runs."""
+    def inner(*a, **kw):
+        SLEEP_GUARD.enable()
+        try:
+            return fn(*a, **kw)
+        finally:
+            SLEEP_GUARD.disable()
+    return inner
+
+
+def mk_thread(fn):
+    """Daemon thread whose target is sleep-guard-wrapped."""
+    return threading.Thread(target=guarded(fn), daemon=True)
+
+
+# --- mini mode (#17): compact always-on-top status bar -------------------------
+
+MINI: dict = {"win": None, "root": None, "var": None, "bar": None,
+              "status_text": "", "pct": None}
+
+
+def set_mini(status: str, pct: float | None = None) -> None:
+    MINI["status_text"] = status
+    if pct is not None:
+        MINI["pct"] = pct
+
+
+def _mini_restore(root) -> None:
+    if MINI["win"] is not None:
+        try:
+            MINI["win"].destroy()
+        except Exception:
+            pass
+    MINI["win"] = None
+    root.deiconify()
+
+
+def toggle_mini(root) -> None:
+    """Shrink the app to a small always-on-top bar; click Restore to bring it back."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    if MINI["win"] is not None and MINI["win"].winfo_exists():
+        _mini_restore(root)
+        return
+    win = tk.Toplevel(root)
+    win.title("suq_multitool - mini")
+    win.geometry("500x132+80+80")
+    win.attributes("-topmost", True)
+    win.configure(bg=T("bg"))
+    MINI["win"] = win
+    MINI["root"] = root
+    var = tk.StringVar(value=MINI.get("status_text") or "Idle - no active transfer.")
+    MINI["var"] = var
+    ttk.Label(win, textvariable=var, font=("Segoe UI", 10), padding=(12, 8)).pack(fill="x")
+    bar = ttk.Progressbar(win, mode="determinate")
+    bar.pack(fill="x", padx=12)
+    MINI["bar"] = bar
+    row = ttk.Frame(win, padding=(12, 8))
+    row.pack()
+    ttk.Button(row, text="Restore", command=lambda: _mini_restore(root)).pack(side="left")
+    ttk.Button(row, text="Quit", command=lambda: quit_app(root)).pack(side="left", padx=8)
+    ttk.Label(row, text="double-click bar to restore", foreground=T("disabled"),
+              font=("Segoe UI", 8)).pack(side="left", padx=8)
+    win.bind("<Double-Button-1>", lambda e: _mini_restore(root))
+    root.withdraw()
+
+    def poll() -> None:
+        try:
+            alive = win.winfo_exists()
+        except tk.TclError:
+            return
+        if not alive:
+            return
+        var.set(MINI.get("status_text") or "Idle - no active transfer.")
+        bar["value"] = MINI.get("pct") if MINI.get("pct") is not None else 0
+        win.after(700, poll)
+
+    poll()
+
+
+# --- tray mode (#5): live in the system tray when closed -----------------------
+
+TRAY: dict = {"icon": None, "root": None, "cmd": None}
+
+
+def make_tray_image():
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse([2, 2, 62, 62], fill=T("accent"))
+    d.ellipse([20, 20, 44, 44], fill="#ffffff")
+    return img
+
+
+def ensure_tray(root) -> None:
+    """Create the tray icon once. Menu actions are queued and applied on the
+    Tk thread by a poller (pystray callbacks run on their own thread)."""
+    if TRAY["icon"] is not None:
+        return
+    try:
+        import pystray
+        icon = pystray.Icon(
+            "suq_multitool", make_tray_image(), "suq_multitool",
+            pystray.Menu(
+                pystray.MenuItem("Open", lambda it=None: TRAY.__setitem__("cmd", "open")),
+                pystray.MenuItem("Quit", lambda it=None: TRAY.__setitem__("cmd", "quit")),
+            ),
+        )
+        TRAY["icon"] = icon
+        TRAY["root"] = root
+        threading.Thread(target=icon.run, daemon=True).start()
+
+        def poll() -> None:
+            cmd = TRAY.pop("cmd", None)
+            if cmd == "open":
+                try:
+                    icon.visible = True
+                except Exception:
+                    pass
+                root.deiconify()
+            elif cmd == "quit":
+                try:
+                    icon.stop()
+                except Exception:
+                    pass
+                root.destroy()
+            if TRAY["icon"] is icon:
+                root.after(400, poll)
+
+        root.after(400, poll)
+    except Exception:
+        TRAY["icon"] = None
+
+
+# Per-tab status icons: which tab is busy / finished / failed.
+TAB_BOOK = None
+TAB_INDEX: dict[str, int] = {}
+TAB_LABELS: dict[str, str] = {}
+TAB_ICONS = {"busy": "⏳", "ok": "✅", "fail": "❌", "idle": ""}
+
+
+def set_tab_status(name: str, state: str) -> None:
+    """Mark a notebook tab busy / ok / fail / idle with a small icon prefix."""
+    try:
+        idx = TAB_INDEX[name]
+        icon = TAB_ICONS.get(state, "")
+        base = TAB_LABELS.get(name, name)
+        TAB_BOOK.tab(idx, text=f"{icon} {base}" if icon else base)
+    except Exception:
+        pass
+
+
+def configure_tree_tags(tree) -> None:
+    """Row colors for the links table, including expiry warning tags."""
+    tree.tag_configure("even", background=T("tree"))
+    tree.tag_configure("odd", background=T("odd"))
+    for base, bg in (("even", T("tree")), ("odd", T("odd"))):
+        tree.tag_configure(f"{base}-expired", background=bg, foreground=T("expired"))
+        tree.tag_configure(f"{base}-warn", background=bg, foreground=T("warn"))
+
+
+def T(key: str) -> str:
+    """Color for the current theme (accent follows the user's accent choice)."""
+    if key == "accent" and accent_name in ACCENTS:
+        return ACCENTS[accent_name]
+    return THEMES[theme_name][key]
+
+
+def _load_theme() -> None:
+    global theme_name
+    try:
+        saved = (APP_DIR / ".theme.txt").read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return
+    if saved in THEMES:
+        theme_name = saved
+
+
+_load_theme()
+
+
+def _save_theme() -> None:
+    try:
+        (APP_DIR / ".theme.txt").write_text(theme_name, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def style_theme(style) -> None:
+    """Apply the current theme to a ttk.Style."""
+    style.configure(".", background=T("bg"), foreground=T("fg"), fieldbackground=T("entry"))
+    style.configure("TLabel", background=T("bg"), foreground=T("fg"), font=("Segoe UI", 11))
+    style.configure("TButton", font=("Segoe UI", 11), padding=6, background=T("entry"), foreground=T("fg"))
+    style.map(
+        "TButton",
+        background=[("disabled", T("entry")), ("active", T("hover")), ("pressed", T("accent"))],
+        foreground=[("disabled", T("disabled")), ("active", T("fg"))],
+    )
+    style.configure("TEntry", fieldbackground=T("entry"), foreground=T("fg"))
+    style.configure(
+        "Accent.TButton",
+        font=("Segoe UI", 10), padding=(10, 5),
+        background=T("entry"), foreground=T("fg"),
+    )
+    style.map(
+        "Accent.TButton",
+        background=[("active", T("hover")), ("pressed", T("accent"))],
+        foreground=[("pressed", T("bg")), ("active", T("fg"))],
+    )
+    style.configure(
+        "Theme.TButton",
+        font=("Segoe UI", 12, "bold"), padding=(16, 8),
+        background=T("accent"), foreground=T("bg"),
+    )
+    style.map(
+        "Theme.TButton",
+        background=[("active", T("hover")), ("pressed", T("accent"))],
+        foreground=[("active", T("fg")), ("pressed", T("bg"))],
+    )
+    style.configure("TNotebook", background=T("bg"), borderwidth=0)
+    style.configure("TNotebook.Tab", background=T("entry"), foreground=T("fg"), padding=(16, 6))
+    style.map("TNotebook.Tab", background=[("selected", T("accent"))], foreground=[("selected", T("bg"))])
+    style.configure("Horizontal.TProgressbar", troughcolor=T("entry"), background=T("accent"))
+    style.configure("Treeview", background=T("tree"), foreground=T("fg"), fieldbackground=T("tree"), rowheight=22)
+    style.configure("Treeview.Heading", background=T("entry"), foreground=T("fg"))
+    style.map("Treeview", background=[("selected", T("accent"))], foreground=[("selected", T("bg"))])
+    style.configure(
+        "Dark.TCombobox",
+        fieldbackground=T("entry"), background=T("entry"),
+        foreground=T("fg"), arrowcolor=T("fg"),
+    )
+    style.map(
+        "Dark.TCombobox",
+        fieldbackground=[("readonly", T("entry"))],
+        foreground=[("readonly", T("fg"))],
+        background=[("readonly", T("entry"))],
+        selectbackground=[("readonly", T("accent"))],
+        selectforeground=[("readonly", T("bg"))],
+    )
+
+
+def retint(root) -> None:
+    """Push the current theme into every widget that is already on screen."""
+    try:
+        from tkinter import ttk
+
+        style_theme(ttk.Style(root))
+    except Exception:
+        pass
+
+    def walk(w) -> None:
+        try:
+            cls = w.winfo_class()
+            if cls in ("Tk", "Toplevel", "Frame"):
+                w.configure(bg=T("bg"))
+            elif cls == "Text":
+                w.configure(bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+                            highlightbackground=T("hilite"))
+            elif cls == "Listbox":
+                w.configure(bg=T("entry"), fg=T("fg"), selectbackground=T("accent"),
+                            highlightbackground=T("hilite"))
+            elif cls == "Entry":
+                w.configure(bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
+                            highlightbackground=T("hilite"))
+            elif cls == "Spinbox":
+                w.configure(bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
+                            buttonbackground=T("entry"), highlightbackground=T("hilite"))
+            elif cls == "Canvas":
+                w.configure(bg=T("bg"))
+            elif cls == "Label":
+                w.configure(bg=T("bg"), fg=T("fg"))
+            elif cls == "Checkbutton":
+                w.configure(bg=T("bg"), fg=T("fg"), selectcolor=T("entry"),
+                            activebackground=T("bg"), activeforeground=T("fg"))
+            elif cls == "Treeview":
+                # ttk.Treeview rejects -background/-foreground via configure;
+                # colors come from the style, row tags are set directly.
+                configure_tree_tags(w)
+            elif cls == "TLabel":
+                w.configure(background=T("bg"), foreground=T("fg"))
+        except Exception:
+            pass
+        for child in w.winfo_children():
+            walk(child)
+
+    walk(root)
+
+
+def fit_window(root, min_w: int, min_h: int) -> None:
+    """Open the window big enough to show everything: at least min_w x min_h,
+    grown to the content's requested size, never larger than ~95% of the screen."""
+    import tkinter as tk
+    root.update_idletasks()
+    req_w, req_h = root.winfo_reqwidth(), root.winfo_reqheight()
+    w, h = max(req_w, min_w), max(req_h, min_h)
+    try:
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        w = min(w, int(sw * 0.95))
+        h = min(h, int(sh * 0.92))
+    except tk.TclError:
+        pass
+    root.geometry(f"{w}x{h}")
+    root.minsize(min(min_w, w), min(min_h, h))
+
+
+def theme_button_text() -> str:
+    return "☀  Light mode" if theme_name == "dark" else "🌙  Dark mode"
+
+
+def add_theme_toggle(parent):
+    """Make a button that switches theme. The caller packs or grids it."""
+    from tkinter import ttk
+
+    btn = ttk.Button(parent, text=theme_button_text(), style="Theme.TButton", command=toggle_theme)
+    THEME_BUTTONS.append(btn)
+    return btn
+
+
+def toggle_theme() -> None:
+    global theme_name
+    theme_name = "light" if theme_name == "dark" else "dark"
+    _save_theme()
+    if APP_ROOT is not None:
+        retint(APP_ROOT)
+    label = theme_button_text()
+    for btn in THEME_BUTTONS:
+        try:
+            btn.configure(text=label)
+        except Exception:
+            pass
+    for var, prefix in THEME_LABELS:
+        try:
+            var.set(prefix + theme_name)
+        except Exception:
+            pass
+
+
+# --- crypto (pycryptodome preferred, cryptography as fallback) ---------------
+
+try:
+    from Cryptodome.Cipher import AES as _AES
+    from Cryptodome.Util import Counter as _Counter
+
+    def _new_ctr(aes_key: bytes, nonce: bytes, block_index: int):
+        ctr = _Counter.new(64, prefix=nonce, initial_value=block_index)
+        return _AES.new(aes_key, _AES.MODE_CTR, counter=ctr)
+
+    def _aes_cbc_decrypt(key: bytes, data: bytes) -> bytes:
+        return _AES.new(key, _AES.MODE_CBC, b"\x00" * 16).decrypt(data)
+
+except ImportError:
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except ImportError:
+        _AES = None
+
+        def _new_ctr(aes_key: bytes, nonce: bytes, block_index: int):
+            raise RuntimeError("Missing crypto library. Run: pip install pycryptodome")
+
+        def _aes_cbc_decrypt(key: bytes, data: bytes) -> bytes:
+            raise RuntimeError("Missing crypto library. Run: pip install pycryptodome")
+    else:
+        def _new_ctr(aes_key: bytes, nonce: bytes, block_index: int):
+            iv = nonce + block_index.to_bytes(8, "big")
+            return Cipher(algorithms.AES(aes_key), modes.CTR(iv)).decryptor()
+
+        def _aes_cbc_decrypt(key: bytes, data: bytes) -> bytes:
+            dec = Cipher(algorithms.AES(key), modes.CBC(b"\x00" * 16)).decryptor()
+            return dec.update(data) + dec.finalize()
+
+
+def b64url_decode(s: str | bytes) -> bytes:
+    if isinstance(s, str):
+        s = s.encode()
+    return base64.urlsafe_b64decode(s + b"=" * ((-len(s)) % 4))
+
+
+def a32_to_bytes(a: list[int]) -> bytes:
+    return struct.pack(f">{len(a)}I", *(x & 0xFFFFFFFF for x in a))
+
+
+def bytes_to_a32(b: bytes) -> list[int]:
+    if len(b) % 4:
+        b += b"\x00" * (4 - len(b) % 4)
+    return list(struct.unpack(f">{len(b) // 4}I", b))
+
+
+def attr_key(key_a32: list[int]) -> bytes:
+    k = list(key_a32) + [0] * max(0, 8 - len(key_a32))
+    return a32_to_bytes([k[0] ^ k[4], k[1] ^ k[5], k[2] ^ k[6], k[3] ^ k[7]])
+
+
+def decrypt_attr(enc_b64: str, key_a32: list[int]) -> dict | None:
+    raw = b64url_decode(enc_b64)
+    if len(raw) % 16:
+        raw += b"\x00" * (16 - len(raw) % 16)
+    plain = _aes_cbc_decrypt(attr_key(key_a32), raw)
+    if not plain.startswith(b"MEGA"):
+        return None
+    body = plain[4:].rstrip(b"\x00").rstrip()
+    end = body.rfind(b"}")
+    if end < 0:
+        return None
+    try:
+        return json.loads(body[: end + 1].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def decrypt_range(aes_key: bytes, nonce: bytes, start: int, data: bytes) -> bytes:
+    """AES-CTR decrypt a ciphertext slice that begins at absolute offset `start`."""
+    block = start // 16
+    skip = start % 16
+    cipher = _new_ctr(aes_key, nonce, block)
+    if skip:
+        data = b"\x00" * skip + data
+    plain = cipher.decrypt(data) if hasattr(cipher, "decrypt") else cipher.update(data) + cipher.finalize()
+    return plain[skip:]
+
+
+# --- Gofile (self-contained, no external module) ------------------------------
+
+GF_API = "https://api.gofile.io"
+GF_UA = "Mozilla/5.0"
+GF_LOCALE = "en-US"
+GF_SALT = os.environ.get("GOFILE_WT_SALT", "12af056dacea0b")
+GF_BAD = '<>:"|?*'
+
+
+def gf_website_token(account_token: str, offset: int = 0) -> str:
+    window = int(time.time()) // 14400 + offset
+    data = f"{GF_UA}::{GF_LOCALE}::{account_token}::{window}::{GF_SALT}"
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def gf_api(method: str, path: str, token: str = "", offset: int = 0) -> dict:
+    headers = {"User-Agent": GF_UA, "Accept": "*/*", "Connection": "keep-alive"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+        headers["X-Website-Token"] = gf_website_token(token, offset)
+        headers["X-BL"] = GF_LOCALE
+        headers["Cookie"] = "accountToken=" + token
+        headers["Origin"] = "https://gofile.io"
+        headers["Referer"] = "https://gofile.io/"
+    last = None
+    for attempt in range(5):
+        req = urllib.request.Request(GF_API + path, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = json.loads(resp.read().decode())
+            break
+        except urllib.error.HTTPError as exc:
+            last = exc
+            if exc.code == 429:
+                time.sleep(min(8, 2 * (attempt + 1)))
+                continue
+            raise
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            time.sleep(min(8, 1.5 ** attempt))
+    else:
+        raise RuntimeError(f"gofile rate limit, wait a minute: {last}")
+    if body.get("status") != "ok":
+        raise RuntimeError(body.get("status") or "gofile error")
+    return body.get("data") or {}
+
+
+def gf_guest_token() -> str:
+    remember = (APP_DIR / ".gofile_token.txt")
+    if remember.exists():
+        saved = remember.read_text(encoding="utf-8").strip()
+        if saved:
+            return saved
+    last = None
+    for offset in (0, -1):
+        try:
+            data = gf_api("POST", "/accounts", offset=offset)
+            token = data.get("token") or ""
+            if token:
+                remember.write_text(token, encoding="utf-8")
+                return token
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+    raise RuntimeError(f"could not create a gofile guest account: {last}")
+
+
+def gf_content_id(url: str) -> str:
+    text = url.strip().rstrip("/")
+    if "/d/" in text:
+        text = text.split("/d/", 1)[1]
+    text = text.split("?", 1)[0].split("#", 1)[0]
+    if not text:
+        raise ValueError("paste a gofile.io/d/ link")
+    return text
+
+
+def gf_fetch(token: str, cid: str, password: str = "") -> dict:
+    q = "cache=true&sortField=createTime&sortDirection=1"
+    if password:
+        q += "&password=" + hashlib.sha256(password.encode()).hexdigest()
+    last = None
+    for offset in (0, -1):
+        try:
+            return gf_api("GET", f"/contents/{cid}?{q}", token, offset)
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+    raise RuntimeError(str(last))
+
+
+def gf_safe(name: str) -> str:
+    name = "".join("_" if c in GF_BAD or ord(c) < 32 else c for c in name)
+    return name.rstrip(" .") or "unnamed"
+
+
+def gf_list_files(token: str, cid: str, password: str = "") -> tuple[str, list[dict]]:
+    root = gf_fetch(token, cid, password)
+    title = gf_safe(root.get("name") or cid)
+    files: list[dict] = []
+
+    def walk(node: dict, rel: Path) -> None:
+        children = node.get("children") or node.get("contents") or {}
+        items = list(children.values()) if isinstance(children, dict) else list(children)
+        for child in items:
+            kind = child.get("type")
+            name = gf_safe(child.get("name") or child.get("id") or "file")
+            if kind == "folder":
+                nested = child
+                if "children" not in child and child.get("id"):
+                    nested = gf_fetch(token, child["id"], password)
+                walk(nested, rel / name)
+            else:
+                link = child.get("link") or ""
+                if not link:
+                    continue
+                files.append({"name": name, "rel": rel / name, "size": int(child.get("size") or 0), "link": link})
+
+    walk(root, Path())
+    files.sort(key=lambda f: str(f["rel"]).lower())
+    return title, files
+
+
+def gf_download_one(item: dict, dest: Path, conns: int, progress, cancel, token: str = "") -> str:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    size = item["size"]
+    if dest.exists() and size and dest.stat().st_size == size:
+        progress.add(size)
+        return "skip"
+    part = dest.with_name(dest.name + ".part")
+    if part.exists() and size and part.stat().st_size == size:
+        os.replace(part, dest)
+        progress.add(size)
+        return "skip"
+    # GoFile's store servers only send raw bytes when the accountToken cookie is
+    # present; without it the link answers with an HTML page (verified live 2026-12).
+    if not token:
+        token = gf_guest_token()
+    req = urllib.request.Request(item["link"], headers={"User-Agent": GF_UA, "Cookie": "accountToken=" + token})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        if "text/html" in (resp.headers.get("Content-Type") or "").lower():
+            raise OSError("gofile returned a web page instead of the file - link may be dead, private, or blocked")
+        total = int(resp.headers.get("Content-Length") or size or 0)
+        with open(part, "wb") as fh:
+            while True:
+                if cancel.is_set():
+                    raise Cancelled()
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                progress.add(len(chunk))
+        if total and part.stat().st_size != total:
+            raise OSError(f"short file {part.stat().st_size} != {total}")
+    os.replace(part, dest)
+    return "ok"
+
+
+def gf_fmt(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{int(n)}B" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+    return f"{n:.1f}TB"
+
+
+# --- link index (uploads + downloads) ----------------------------------------
+
+LINKS_FILE = (APP_DIR / ".links_index.json")
+
+
+def load_links() -> list[dict]:
+    if not LINKS_FILE.exists():
+        return []
+    try:
+        data = json.loads(LINKS_FILE.read_text(encoding="utf-8"))
+        return data.get("links") or []
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def save_links(items: list[dict]) -> None:
+    try:
+        LINKS_FILE.write_text(json.dumps({"links": items}, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _parse_expiry_days(text: str) -> int:
+    text = (text or "90d").strip().lower()
+    if text.endswith("d") and text[:-1].isdigit():
+        return int(text[:-1])
+    return 90
+
+
+def add_link(
+    url: str,
+    kind: str,
+    service: str,
+    created: str | None = None,
+    expiry_days: int = 90,
+    title: str = "",
+    note: str = "",
+    size: int = 0,
+    downloaded: bool = False,
+) -> None:
+    url = (url or "").strip()
+    if not url:
+        return
+    items = load_links()
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    for it in items:
+        if it.get("url") == url:
+            it["kind"] = kind
+            it["service"] = service
+            if created:
+                it["created"] = created
+            it["expiry_days"] = expiry_days
+            if title:
+                it["title"] = title
+            if note:
+                it["note"] = note
+            if size:
+                it["size"] = int(size)
+            if downloaded:
+                it["downloaded"] = True
+                it["downloaded_at"] = now
+            it["updated"] = now
+            save_links(items)
+            return
+    items.insert(0, {
+        "url": url,
+        "kind": kind,
+        "service": service,
+        "created": created or now,
+        "expiry_days": expiry_days,
+        "title": title or "",
+        "note": note or "",
+        "size": int(size or 0),
+        "downloaded": bool(downloaded),
+        "downloaded_at": now if downloaded else "",
+        "updated": now,
+    })
+    save_links(items)
+
+
+def link_history() -> list[dict]:
+    """Indexed links that were actually downloaded, newest download first."""
+    items = [it for it in load_links() if it.get("downloaded")]
+    items.sort(key=lambda it: it.get("downloaded_at") or "", reverse=True)
+    return items
+
+
+def export_links_csv() -> str:
+    """Write the link index to a CSV and return the path."""
+    import csv
+    from tkinter import filedialog
+
+    path = filedialog.asksaveasfilename(
+        title="Export links as CSV",
+        defaultextension=".csv",
+        filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+        initialfile="links_export.csv",
+    )
+    if not path:
+        return ""
+    items = load_links()
+    cols = ["url", "kind", "service", "title", "size", "created", "expiry_days", "downloaded", "downloaded_at", "note"]
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
+        w.writeheader()
+        for it in items:
+            w.writerow(it)
+    return path
+
+
+def import_links_csv(parent) -> None:
+    """Merge links from a CSV (or JSON) file into the index."""
+    import csv
+    import json as _json
+    from tkinter import filedialog, messagebox, ttk as _ttk
+
+    root = parent.winfo_toplevel()
+    path = filedialog.askopenfilename(
+        title="Import links",
+        filetypes=[("CSV / JSON", "*.csv *.json"), ("All files", "*.*")],
+    )
+    if not path:
+        return
+    rows: list[dict] = []
+    try:
+        if path.lower().endswith(".json"):
+            data = _json.loads(Path(path).read_text(encoding="utf-8"))
+            rows = data.get("links") if isinstance(data, dict) else data
+        else:
+            with open(path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+    except Exception as exc:  # noqa: BLE001
+        messagebox.showerror("Import", f"Could not read {path}: {exc}")
+        return
+    added = updated = 0
+    existing = {it.get("url"): it for it in load_links()}
+    for row in rows:
+        url = (row.get("url") or "").strip()
+        if not url:
+            continue
+        it = existing.get(url)
+        if it is None:
+            add_link(
+                url,
+                row.get("kind") or "download",
+                row.get("service") or "other",
+                created=row.get("created") or None,
+                expiry_days=int(row.get("expiry_days") or 90) if str(row.get("expiry_days") or "").isdigit() else 90,
+                title=row.get("title") or "",
+                note=row.get("note") or "imported",
+                size=int(row.get("size") or 0) if str(row.get("size") or "").isdigit() else 0,
+                downloaded=str(row.get("downloaded") or "").lower() in ("1", "true", "yes"),
+            )
+            added += 1
+        else:
+            updated += 1
+    messagebox.showinfo("Import", f"Imported {path.name}\n{added} new, {updated} already in the index.")
+
+
+def find_duplicate_links() -> list[str]:
+    """Human-readable description of duplicate files in the index (same size + name, different URL)."""
+    from collections import defaultdict
+
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for it in load_links():
+        size = int(it.get("size") or 0)
+        if size <= 0:
+            continue
+        key = (size, (it.get("title") or "").strip().lower())
+        groups[key].append(it)
+    dupes = []
+    for (size, title), items in groups.items():
+        urls = {it.get("url") for it in items}
+        if len(urls) > 1:
+            dupes.append(f"{title or '(untitled)'}  {_fmt(size)}  in {len(urls)} links")
+    return dupes
+
+
+def days_left(item: dict) -> int:
+    try:
+        created = time.strptime(item.get("created") or "", "%Y-%m-%dT%H:%M:%S")
+        created_ts = time.mktime(created)
+    except (ValueError, OverflowError):
+        return 0
+    expiry_ts = created_ts + int(item.get("expiry_days") or 90) * 86400
+    return max(0, int((expiry_ts - time.time()) // 86400))
+
+
+def link_created_ts(nodes: list[dict]) -> str | None:
+    """Best-effort creation time from MEGA/transfer.it node timestamps."""
+    best = 0
+    for n in nodes:
+        ts = n.get("ts") or 0
+        if isinstance(ts, (int, float)) and ts > best:
+            best = int(ts)
+    if best:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(best))
+    return None
+
+_seq = 0
+_seq_lock = threading.Lock()
+
+
+def _next_id() -> int:
+    global _seq
+    with _seq_lock:
+        _seq += 1
+        return _seq
+
+
+def api(xh: str, payload: list[dict], retries: int = 6) -> object:
+    last = None
+    for attempt in range(retries):
+        req = urllib.request.Request(
+            f"{API}?id={_next_id()}&x={xh}",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "User-Agent": UA},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                body = json.loads(resp.read().decode())
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            time.sleep(min(20, 1.5 ** attempt))
+            continue
+        if isinstance(body, int):
+            if body == -3:  # EAGAIN
+                time.sleep(min(20, 1.5 ** attempt))
+                last = RuntimeError(f"MEGA EAGAIN ({body})")
+                continue
+            raise RuntimeError(f"MEGA error {body}")
+        item = body[0]
+        if isinstance(item, int) and item < 0:
+            if item == -3:
+                time.sleep(min(20, 1.5 ** attempt))
+                last = RuntimeError(f"MEGA EAGAIN ({item})")
+                continue
+            raise RuntimeError(f"MEGA error {item}")
+        return item
+    raise RuntimeError(f"API failed: {last}")
+
+
+def parse_xh(url_or_xh: str) -> str:
+    text = url_or_xh.strip().rstrip("/")
+    if "/t/" in text:
+        text = text.split("/t/", 1)[1]
+    elif "transfer.it/" in text:
+        text = text.split("transfer.it/", 1)[1]
+    text = text.split("?", 1)[0].split("#", 1)[0]
+    text = text.strip("/")
+    if len(text) < 12:
+        raise SystemExit(f"not a transfer.it handle: {url_or_xh}")
+    return text[:12]
+
+
+def list_nodes(xh: str) -> list[dict]:
+    res = api(xh, [{"a": "f", "c": 1, "r": 1}])
+    return res["f"]
+
+
+MEGA_API = "https://g.api.mega.co.nz/cs"
+
+
+def parse_mega_link(url: str) -> tuple[str, str, bytes]:
+    """Return kind (folder/file), id, and raw key from a public mega.nz link."""
+    text = url.strip()
+    if "#" not in text:
+        raise ValueError("Link needs the #key part. Copy the full mega.nz link.")
+    left, key_part = text.split("#", 1)
+    key_part = key_part.split("?", 1)[0].split("/")[0]
+    kind = "folder" if "/folder/" in left or "/#F!" in text else "file"
+    node_id = left.rstrip("/").split("/")[-1]
+    if "!" in node_id:
+        node_id = node_id.split("!")[-1]
+    if not node_id or not key_part:
+        raise ValueError("Not a mega.nz link.")
+    return kind, node_id, b64url_decode(key_part)
+
+
+def mega_api(node: str, payload: list[dict], retries: int = 6) -> object:
+    last = None
+    for attempt in range(retries):
+        req = urllib.request.Request(
+            f"{MEGA_API}?id={_next_id()}&n={node}",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "User-Agent": UA},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                body = json.loads(resp.read().decode())
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            time.sleep(min(20, 1.5 ** attempt))
+            continue
+        if isinstance(body, int):
+            raise RuntimeError(f"MEGA error {body}")
+        item = body[0]
+        if isinstance(item, int) and item < 0:
+            if item == -3:
+                time.sleep(min(20, 1.5 ** attempt))
+                last = RuntimeError("MEGA busy")
+                continue
+            raise RuntimeError(f"MEGA error {item}")
+        return item
+    raise RuntimeError(f"MEGA API failed: {last}")
+
+
+def _aes_ecb(key: bytes, data: bytes) -> bytes:
+    if len(key) < 16:
+        key = key.ljust(16, b"\x00")
+    key = key[:16]
+    try:
+        from Cryptodome.Cipher import AES as _AES
+        return _AES.new(key, _AES.MODE_ECB).decrypt(data)
+    except ImportError:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        dec = Cipher(algorithms.AES(key), modes.ECB()).decryptor()
+        return dec.update(data) + dec.finalize()
+
+
+def mega_public_files(url: str) -> tuple[str, list[dict]]:
+    kind, node_id, share_key = parse_mega_link(url)
+    if kind == "file":
+        info = mega_api(node_id, [{"a": "g", "p": node_id, "g": 1, "ssl": 1}])
+        size = int(info.get("s") or 0)
+        key = bytes_to_a32(share_key[:32] if len(share_key) >= 32 else share_key)
+        name = "mega_file"
+        at = info.get("at")
+        if at:
+            attr = decrypt_attr(at, key)
+            if attr and attr.get("n"):
+                name = safe_name(attr["n"])
+        return node_id, [{
+            "h": node_id,
+            "name": name,
+            "rel": Path(name),
+            "size": size,
+            "key": key,
+            "mega": True,
+        }]
+
+    res = mega_api(node_id, [{"a": "f", "c": 1, "r": 1}])
+    nodes = res["f"]
+    by_h = {n["h"]: n for n in nodes}
+    keys: dict[str, list[int]] = {}
+    names: dict[str, str] = {}
+    folder_key = share_key[:16]
+
+    def node_key(n: dict) -> list[int] | None:
+        raw = n.get("k") or ""
+        if ":" in raw:
+            raw = raw.split(":", 1)[1]
+        if not raw:
+            return None
+        enc = b64url_decode(raw)
+        if n.get("t") == 0:
+            plain = _aes_ecb(folder_key, enc[:32] if len(enc) >= 32 else enc)
+            return bytes_to_a32(plain[:32])
+        plain = _aes_ecb(folder_key, enc[:16])
+        return bytes_to_a32(plain[:16])
+
+    for n in nodes:
+        key = node_key(n)
+        if not key:
+            continue
+        keys[n["h"]] = key
+        attr = decrypt_attr(n.get("a") or "", key)
+        names[n["h"]] = safe_name((attr or {}).get("n") or n["h"])
+
+    root = node_id if node_id in by_h else next(
+        (n["h"] for n in nodes if n.get("t") == 1 and not n.get("p")), node_id
+    )
+
+    def rel(handle: str) -> Path:
+        parts: list[str] = []
+        cur = handle
+        seen = set()
+        while cur and cur != root and cur not in seen:
+            seen.add(cur)
+            node = by_h.get(cur)
+            if node is None:
+                break
+            if node.get("t") == 1 and cur in names:
+                parts.append(names[cur])
+            cur = node.get("p") or ""
+        return Path(*reversed(parts)) if parts else Path()
+
+    files = []
+    for n in nodes:
+        if n.get("t") != 0 or n["h"] not in keys:
+            continue
+        files.append({
+            "h": n["h"],
+            "name": names.get(n["h"], n["h"]),
+            "rel": rel(n["p"]) / names.get(n["h"], n["h"]),
+            "size": int(n.get("s") or 0),
+            "key": keys[n["h"]],
+            "mega": True,
+        })
+    files.sort(key=lambda f: str(f["rel"]).lower())
+    return node_id, files
+
+
+def download_url(xh: str, handle: str) -> str:
+    res = api(xh, [{"a": "g", "n": handle, "g": 1, "ssl": 1}])
+    return res["g"]
+
+
+def mega_download_url(node: str) -> str:
+    res = mega_api(node, [{"a": "g", "g": 1, "ssl": 1}])
+    return res["g"]
+    res = api(xh, [{"a": "g", "n": handle, "g": 1, "ssl": 1}])
+    return res["g"]
+
+
+# --- listing ------------------------------------------------------------------
+
+WIN_BAD = '<>:"|?*'
+
+
+def safe_name(name: str) -> str:
+    name = "".join("_" if c in WIN_BAD or ord(c) < 32 else c for c in name)
+    name = name.rstrip(" .")
+    return name or "unnamed"
+
+
+def build_files(nodes: list[dict]) -> list[dict]:
+    by_h = {n["h"]: n for n in nodes}
+    names: dict[str, str] = {}
+    keys: dict[str, list[int]] = {}
+    for n in nodes:
+        key = bytes_to_a32(b64url_decode(n["k"]))
+        keys[n["h"]] = key
+        attr = decrypt_attr(n["a"], key)
+        names[n["h"]] = safe_name((attr or {}).get("n") or n["h"])
+
+    root = next(n["h"] for n in nodes if n.get("p") == "" and n.get("t") == 1)
+
+    def rel(handle: str) -> Path:
+        parts: list[str] = []
+        cur = handle
+        seen = set()
+        while cur and cur != root and cur not in seen:
+            seen.add(cur)
+            node = by_h.get(cur)
+            if node is None:
+                break
+            if node.get("t") == 1:
+                parts.append(names[cur])
+            cur = node.get("p") or ""
+        return Path(*reversed(parts)) if parts else Path()
+
+    files = []
+    for n in nodes:
+        if n.get("t") != 0:
+            continue
+        files.append(
+            {
+                "h": n["h"],
+                "name": names[n["h"]],
+                "rel": rel(n["p"]) / names[n["h"]],
+                "size": int(n.get("s") or 0),
+                "key": keys[n["h"]],
+            }
+        )
+    files.sort(key=lambda f: str(f["rel"]).lower())
+    return files
+
+
+# --- download -----------------------------------------------------------------
+
+class Progress:
+    def __init__(self, total: int):
+        self.total = total
+        self.done = 0
+        self.downloaded = 0
+        self.lock = threading.Lock()
+        self.t0 = time.monotonic()
+        self._mark_t = self.t0
+        self._mark_done = 0
+        self.current = 0.0
+
+    def add(self, n: int, *, real: bool = True) -> None:
+        with self.lock:
+            self.done += n
+            if real:
+                self.downloaded += n
+
+    def sample(self) -> tuple[float, float, float]:
+        """Return percent, average bytes/s, and current bytes/s. Skips do not count as speed."""
+        now = time.monotonic()
+        with self.lock:
+            done = self.done
+            downloaded = self.downloaded
+            if now - self._mark_t >= 0.4:
+                self.current = (downloaded - self._mark_done) / max(now - self._mark_t, 0.001)
+                self._mark_t = now
+                self._mark_done = downloaded
+            current = self.current
+        avg = downloaded / max(now - self.t0, 0.001)
+        pct = (100.0 * done / self.total) if self.total else 100.0
+        return pct, avg, current
+
+    def line(self, extra: str = "") -> str:
+        pct, avg, current = self.sample()
+        with self.lock:
+            done = self.done
+        rate = current or avg
+        left = max(0, self.total - done)
+        eta = _fmt_eta(left / rate) if rate > 1 else "--"
+        return f"{pct:5.1f}%  {_fmt(done)}/{_fmt(self.total)}  now {_fmt(current)}/s  avg {_fmt(avg)}/s  ETA {eta}  {extra}"
+
+
+class RateLimiter:
+    """Shared cap. 0 means unlimited."""
+
+    def __init__(self) -> None:
+        self.limit = 0.0
+        self.lock = threading.Lock()
+        self.allowance = 0.0
+        self.last = time.monotonic()
+
+    def set_mbps(self, mbps: float) -> None:
+        with self.lock:
+            self.limit = max(0.0, mbps) * 1024 * 1024
+            self.allowance = self.limit
+            self.last = time.monotonic()
+
+    def take(self, n: int) -> None:
+        if n <= 0:
+            return
+        with self.lock:
+            limit = self.limit
+            if limit <= 0:
+                return
+            now = time.monotonic()
+            self.allowance = min(limit, self.allowance + (now - self.last) * limit)
+            self.last = now
+            if self.allowance >= n:
+                self.allowance -= n
+                return
+            wait = (n - self.allowance) / limit
+            self.allowance = 0
+        if wait > 0:
+            time.sleep(wait)
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _fmt_eta(seconds: float) -> str:
+    if seconds <= 0 or seconds > 86400 * 14:
+        return "--"
+    s = int(seconds)
+    h, rem = divmod(s, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}h {m}m"
+    if m:
+        return f"{m}m {s}s"
+    return f"{s}s"
+
+
+def _fmt(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.1f}{unit}" if unit != "B" else f"{int(n)}B"
+        n /= 1024
+    return f"{n:.1f}TB"
+
+
+def _http_get(url: str, start: int, end: int) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": UA, "Range": f"bytes={start}-{end}"},
+    )
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return resp.read()
+
+
+def _download_segment(
+    xh: str,
+    handle: str,
+    url_box: list[str],
+    url_lock: threading.Lock,
+    fh,
+    fh_lock: threading.Lock,
+    aes_key: bytes,
+    nonce: bytes,
+    start: int,
+    end: int,
+    progress: Progress,
+    chunk: int,
+    cancel: threading.Event | None = None,
+    limiter: RateLimiter | None = None,
+    url_fn=None,
+) -> None:
+    """Download [start, end] inclusive, decrypt, write. Refreshes the CDN URL on 403."""
+    if url_fn is None:
+        url_fn = lambda: download_url(xh, handle)
+    pos = start
+    while pos <= end:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        take = min(chunk, end - pos + 1)
+        data = None
+        for attempt in range(6):
+            with url_lock:
+                url = url_box[0]
+            try:
+                data = _http_get(url, pos, pos + take - 1)
+                if len(data) != take:
+                    raise OSError(f"short read {len(data)} != {take}")
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (403, 509, 429):
+                    time.sleep(min(30, 2 ** attempt))
+                    with url_lock:
+                        url_box[0] = url_fn()
+                    continue
+                time.sleep(min(20, 1.5 ** attempt))
+            except Exception:
+                time.sleep(min(20, 1.5 ** attempt))
+                if attempt == 2:
+                    with url_lock:
+                        url_box[0] = url_fn()
+        else:
+            raise RuntimeError(f"segment failed at {pos}")
+        plain = decrypt_range(aes_key, nonce, pos, data)
+        with fh_lock:
+            fh.seek(pos)
+            fh.write(plain)
+        progress.add(len(plain))
+        if limiter is not None:
+            limiter.take(len(plain))
+        pos += take
+
+
+def download_one(
+    xh: str,
+    item: dict,
+    dest: Path,
+    conns: int,
+    chunk: int,
+    progress: Progress,
+    cancel: threading.Event | None = None,
+    limiter: RateLimiter | None = None,
+) -> str:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    size = item["size"]
+    if dest.exists() and dest.stat().st_size == size:
+        progress.add(size, real=False)
+        return "skip"
+
+    part = dest.with_name(dest.name + ".part")
+    state_path = dest.with_name(dest.name + ".part.json")
+    key = item["key"]
+    aes_key = attr_key(key)
+    nonce = a32_to_bytes(key[4:6])
+
+    # Segment boundaries stay 16-byte aligned so CTR counters line up.
+    conns = max(1, min(conns, max(1, size // (8 * 1024 * 1024)) or 1))
+    seg = max(16, ((size // conns + 15) // 16) * 16)
+    spans = []
+    off = 0
+    while off < size:
+        spans.append([off, min(size, off + seg) - 1])
+        off += seg
+
+    done_upto = [s[0] for s in spans]
+    if state_path.exists() and part.exists():
+        try:
+            saved = json.loads(state_path.read_text())
+            if saved.get("size") == size and len(saved.get("pos", [])) == len(spans):
+                done_upto = saved["pos"]
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    already = sum(max(0, p - s[0]) for p, s in zip(done_upto, spans))
+    progress.add(already, real=False)
+
+    with open(part, "r+b" if part.exists() else "w+b") as fh:
+        fh.truncate(size)
+        url_box = [mega_download_url(item["h"]) if item.get("mega") else download_url(xh, item["h"])]
+        refresh = (lambda: mega_download_url(item["h"])) if item.get("mega") else (lambda: download_url(xh, item["h"]))
+        url_lock = threading.Lock()
+        fh_lock = threading.Lock()
+        state_lock = threading.Lock()
+
+        def run(i: int) -> None:
+            start, end = spans[i]
+            pos = done_upto[i]
+            if pos > end:
+                return
+            # download in sub-chunks so a crash loses at most one chunk
+            while pos <= end:
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled()
+                sub_end = min(end, pos + chunk - 1)
+                _download_segment(
+                    xh, item["h"], url_box, url_lock, fh, fh_lock,
+                    aes_key, nonce, pos, sub_end, progress, chunk, cancel, limiter, refresh,
+                )
+                pos = sub_end + 1
+                done_upto[i] = pos
+                with state_lock:
+                    state_path.write_text(json.dumps({
+                        "size": size, "pos": done_upto,
+                        "xh": xh, "handle": item["h"], "name": item["name"],
+                        "rel": str(item.get("rel", item["name"])),
+                        "mega": bool(item.get("mega")), "key": key,
+                    }))
+
+        workers = min(conns, len(spans))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(run, range(len(spans))))
+        fh.flush()
+        os.fsync(fh.fileno())
+
+    os.replace(part, dest)
+    state_path.unlink(missing_ok=True)
+    return "ok"
+
+
+def choose_export_folder() -> Path:
+    """Ask where the export folder should be. Remembers the last pick."""
+    remember = (APP_DIR / ".last_export_folder.txt")
+    initial = str(Path.home())
+    if remember.exists():
+        saved = remember.read_text(encoding="utf-8").strip()
+        if saved and Path(saved).is_dir():
+            initial = saved
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError:
+        typed = input(f"Export folder [{initial}]: ").strip()
+        chosen = typed or initial
+    else:
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        root.update()
+        chosen = filedialog.askdirectory(
+            title="Choose export folder — files will be saved here",
+            initialdir=initial,
+            mustexist=False,
+            parent=root,
+        )
+        root.destroy()
+        if not chosen:
+            raise SystemExit("No export folder chosen.")
+    path = Path(chosen)
+    path.mkdir(parents=True, exist_ok=True)
+    remember.write_text(str(path), encoding="utf-8")
+    return path
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Download a transfer.it share, decrypted, in parallel.")
+    p.add_argument("url", nargs="?", default=DEFAULT_URL, help="transfer.it URL or 12-char handle")
+    p.add_argument("-o", "--out", default="", help="export folder. If omitted, a folder picker opens.")
+    p.add_argument("--files", type=int, default=3, help="files downloading at once (default 3)")
+    p.add_argument("--conns", type=int, default=6, help="connections per file (default 6)")
+    p.add_argument("--chunk", type=int, default=8 * 1024 * 1024, help="read size in bytes (default 8 MiB)")
+    p.add_argument("--only", default="", help="only paths containing this text (case-insensitive)")
+    p.add_argument("--list", action="store_true", help="print the file list and exit")
+    args = p.parse_args()
+
+    xh = parse_xh(args.url)
+    print(f"listing {xh} ...", flush=True)
+    nodes = list_nodes(xh)
+    files = build_files(nodes)
+    if args.only:
+        needle = args.only.lower()
+        files = [f for f in files if needle in str(f["rel"]).lower()]
+    total = sum(f["size"] for f in files)
+    print(f"{len(files)} files, {_fmt(total)}", flush=True)
+    if args.list:
+        for f in files:
+            print(f"{f['size']:>14}  {f['rel']}")
+        return
+    if not files:
+        return
+
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+    else:
+        print("Choose the export folder...", flush=True)
+        out = choose_export_folder()
+    print(f"Export folder: {out}", flush=True)
+    progress = Progress(total)
+    stop = threading.Event()
+
+    def ticker() -> None:
+        while not stop.wait(2):
+            print("\r" + progress.line(), end="", flush=True)
+
+    threading.Thread(target=ticker, daemon=True).start()
+    failed: list[str] = []
+    lock = threading.Lock()
+
+    def job(item: dict) -> None:
+        dest = out / item["rel"]
+        try:
+            status = download_one(xh, item, dest, args.conns, args.chunk, progress)
+            print(f"\n[{status}] {item['rel']}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            with lock:
+                failed.append(f"{item['rel']}: {exc}")
+            print(f"\n[fail] {item['rel']}: {exc}", flush=True)
+
+    with ThreadPoolExecutor(max_workers=max(1, args.files)) as pool:
+        futs = [pool.submit(job, item) for item in files]
+        for fut in as_completed(futs):
+            fut.result()
+
+    stop.set()
+    print("\n" + progress.line("done"))
+    if failed:
+        print(f"{len(failed)} failed (re-run the same command to resume):")
+        for line in failed:
+            print("  ", line)
+        sys.exit(1)
+
+
+def show_of(rel: Path) -> str:
+    """Top folder under send/ is the show. Abbott seasons stay separate."""
+    parts = rel.parts
+    if parts and parts[0].lower() == "send":
+        parts = parts[1:]
+    return parts[0] if parts else "files"
+
+
+def rel_inside_show(rel: Path) -> Path:
+    """Path under the chosen folder. The show name is the folder they picked, so it is not repeated."""
+    parts = rel.parts
+    if parts and parts[0].lower() == "send":
+        parts = parts[1:]
+    if len(parts) > 1:
+        parts = parts[1:]
+    return Path(*parts) if parts else Path(rel.name)
+
+
+def windows_drives() -> list[str]:
+    import string
+    if os.name != "nt":
+        home = str(Path.home())
+        return [home, str(Path.home() / "Downloads")]
+    found = [f"{letter}:\\" for letter in string.ascii_uppercase if Path(f"{letter}:\\").exists()]
+    return found or ["C:\\"]
+
+
+def open_path(folder: str) -> None:
+    if os.name == "nt":
+        os.startfile(folder)  # type: ignore[attr-defined]
+        return
+    import subprocess
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    subprocess.Popen([opener, folder])
+
+
+def launch_gui(parent=None) -> None:
+    global APP_ROOT
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    remember = (APP_DIR / ".last_export_folder.txt")
+    initial = ""
+    if remember.exists():
+        initial = remember.read_text(encoding="utf-8").strip()
+        if len(initial) <= 3 and initial[1:2] == ":":
+            initial = ""
+            remember.write_text("", encoding="utf-8")
+
+    owns_root = parent is None
+    if owns_root:
+        root = tk.Tk()
+        APP_ROOT = root
+        root.title("Download")
+        icon = (APP_DIR / "logo-small-70.png")
+        if icon.exists():
+            try:
+                root.iconphoto(True, tk.PhotoImage(file=str(icon)))
+            except tk.TclError:
+                pass
+        root.geometry("980x680")
+        root.minsize(780, 560)
+        root.configure(bg=T("bg"))
+    else:
+        root = parent.winfo_toplevel()
+
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+    style_theme(style)
+
+
+    out_var = tk.StringVar(value=initial)
+    only_var = tk.StringVar()
+    _cfg = load_settings()
+    files_var = tk.IntVar(value=int(_cfg.get("ti_files", 1)))
+    conns_var = tk.IntVar(value=int(_cfg.get("ti_conns", 2)))
+    status_var = tk.StringVar(value="List files, then pick a folder for each show.")
+    speed_var = tk.StringVar(value="Speed: idle")
+    assignments_path = (APP_DIR / ".show_drives.json")
+    saved_drives = {}
+    if assignments_path.exists():
+        try:
+            saved_drives = json.loads(assignments_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            saved_drives = {}
+
+    frm = ttk.Frame(parent if parent is not None else root, padding=(10, 8, 10, 8))
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(1, weight=1)
+
+    ttk.Label(frm, text="Links (one per line)").grid(row=0, column=0, sticky="nw", pady=2)
+    links_wrap = ttk.Frame(frm)
+    links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
+    links_wrap.columnconfigure(0, weight=1)
+    url_box = tk.Text(
+        links_wrap, height=2, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
+        font=("Consolas", 10), relief="flat", wrap="none",
+        highlightthickness=1, highlightbackground=T("hilite"),
+    )
+    url_box.grid(row=0, column=0, sticky="nsew")
+    url_box.insert("1.0", "# Paste transfer.it links, one per line")
+    url_sb = ttk.Scrollbar(links_wrap, orient="vertical", command=url_box.yview)
+    url_box.configure(yscrollcommand=url_sb.set)
+    url_sb.grid(row=0, column=1, sticky="ns")
+
+    def get_urls() -> list[str]:
+        out: list[str] = []
+        for line in url_box.get("1.0", "end").splitlines():
+            u = line.strip()
+            if u and not u.startswith("#") and u not in out:
+                out.append(u)
+        return out
+
+    ttk.Label(frm, text="Paths").grid(row=1, column=0, sticky="nw", pady=4)
+    path_frame = ttk.Frame(frm)
+    path_frame.grid(row=1, column=1, sticky="nsew", pady=4)
+    path_frame.columnconfigure(0, weight=1)
+    path_list = tk.Listbox(
+        path_frame, height=2, bg=T("entry"), fg=T("fg"),
+        selectbackground=T("accent"), selectforeground="white",
+        font=("Consolas", 9), relief="flat", highlightthickness=1,
+        highlightbackground=T("hilite"), activestyle="none",
+    )
+    path_scroll = ttk.Scrollbar(path_frame, orient="vertical", command=path_list.yview)
+    path_list.configure(yscrollcommand=path_scroll.set)
+    path_list.grid(row=0, column=0, sticky="nsew")
+    path_scroll.grid(row=0, column=1, sticky="ns")
+    paths_file = (APP_DIR / ".download_paths.json")
+    paths: list[str] = []
+    if paths_file.exists():
+        try:
+            paths.extend(json.loads(paths_file.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError):
+            paths.clear()
+    if initial and initial not in paths and not (len(initial) <= 3 and initial[1:2] == ":"):
+        paths.insert(0, initial)
+
+    def save_paths() -> None:
+        try:
+            paths_file.write_text(json.dumps(paths, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+        path_list.delete(0, "end")
+        for p in paths:
+            path_list.insert("end", p)
+        if paths:
+            out_var.set(paths[0])
+            remember.write_text(paths[0], encoding="utf-8")
+
+    def browse_paths() -> None:
+        """Add one folder per click, like the other tabs. Click again for another."""
+        start_dir = out_var.get().strip() or str(Path.home())
+        chosen = filedialog.askdirectory(
+            title="Add a folder",
+            initialdir=start_dir if Path(start_dir).is_dir() else str(Path.home()),
+            parent=root,
+        )
+        if chosen and chosen not in paths:
+            paths.append(chosen)
+        save_paths()
+
+    def remove_path() -> None:
+        for i in reversed(path_list.curselection()):
+            del paths[i]
+        save_paths()
+
+    path_btns = ttk.Frame(frm)
+    path_btns.grid(row=1, column=2, sticky="ne", padx=(8, 0), pady=4)
+    ttk.Button(path_btns, text="Add folders", command=browse_paths).pack(fill="x", pady=2)
+    ttk.Button(path_btns, text="Remove", command=remove_path).pack(fill="x", pady=2)
+    save_paths()
+
+    ttk.Label(frm, text="Only (optional)").grid(row=2, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=only_var).grid(row=2, column=1, sticky="ew", pady=4)
+    ttk.Label(frm, text="Password").grid(row=2, column=2, sticky="e", padx=(8, 0))
+    password_var = tk.StringVar()
+    ttk.Entry(frm, textvariable=password_var, show="*", width=16).grid(row=3, column=2, sticky="e", padx=(8, 0))
+
+    opt = ttk.Frame(frm)
+    opt.grid(row=3, column=0, columnspan=3, sticky="w", pady=4)
+    ttk.Label(opt, text="Files at once").pack(side="left")
+    ttk.Spinbox(opt, from_=1, to=8, textvariable=files_var, width=4).pack(side="left", padx=(6, 16))
+    ttk.Label(opt, text="Connections / file").pack(side="left")
+    ttk.Spinbox(opt, from_=1, to=16, textvariable=conns_var, width=4).pack(side="left", padx=(6, 16))
+    ttk.Label(opt, text="Speed limit MB/s").pack(side="left")
+    limit_var = tk.DoubleVar(value=float(_cfg.get("ti_limit", 0)))
+    ttk.Spinbox(opt, from_=0, to=200, increment=1, textvariable=limit_var, width=5).pack(side="left", padx=(6, 0))
+    ttk.Label(opt, text="0 = no limit").pack(side="left", padx=(6, 0))
+
+    shows_wrap = ttk.LabelFrame(frm, text="Show  ->  folder")
+    shows_wrap.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=2)
+    frm.rowconfigure(4, weight=1)
+    canvas = tk.Canvas(shows_wrap, bg=T("bg"), highlightthickness=0, height=110)
+    scroll = ttk.Scrollbar(shows_wrap, orient="vertical", command=canvas.yview)
+    show_box = ttk.Frame(canvas)
+    show_box.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.create_window((0, 0), window=show_box, anchor="nw")
+    canvas.configure(yscrollcommand=scroll.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    scroll.pack(side="right", fill="y")
+    canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / 120), "units"))
+    canvas.bind_all("<Button-4>", lambda e: canvas.yview_scroll(-1, "units"))
+    canvas.bind_all("<Button-5>", lambda e: canvas.yview_scroll(1, "units"))
+
+    queue_wrap = ttk.LabelFrame(frm, text="Download queue  (links run in order)")
+    queue_wrap.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=2)
+    queue_wrap.columnconfigure(0, weight=1)
+    q_list = tk.Listbox(
+        queue_wrap, height=2, bg=T("entry"), fg=T("fg"),
+        selectbackground=T("accent"), selectforeground="white",
+        font=("Consolas", 9), relief="flat", highlightthickness=1,
+        highlightbackground=T("hilite"), activestyle="none",
+    )
+    q_list.grid(row=0, column=0, sticky="nsew")
+    q_btns = ttk.Frame(queue_wrap)
+    q_btns.grid(row=0, column=1, sticky="ns", padx=(6, 0))
+
+    bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    bar.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(4, 2))
+    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=7, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, textvariable=status_var).grid(row=8, column=0, columnspan=3, sticky="w")
+
+    log = tk.Text(frm, height=5, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+                  font=("Consolas", 9), relief="flat", wrap="none")
+    log.grid(row=9, column=0, columnspan=3, sticky="nsew", pady=4)
+    frm.rowconfigure(9, weight=1)
+
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=10, column=0, columnspan=3, sticky="ew")
+    if owns_root:
+        add_theme_toggle(frm).grid(row=11, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(frm, text="_Suq", foreground=T("disabled"), font=("Segoe UI", 9)).grid(
+            row=11, column=2, sticky="e", pady=(8, 0)
+        )
+
+    rows: list[dict] = []
+    state = {"cancel": None, "thread": None, "all_files": [], "picked_all": None, "queue": [], "pause": None}
+    uiq: queue.Queue = queue.Queue()
+
+    def pump() -> None:
+        try:
+            while True:
+                kind, payload = uiq.get_nowait()
+                if kind == "write":
+                    write(payload)
+                elif kind == "status":
+                    status_var.set(payload)
+                elif kind == "queue":
+                    refresh_queue()
+                elif kind == "queue_add":
+                    queue_add(*payload)
+                elif kind == "show":
+                    files, total = payload
+                    state["all_files"] = files
+                    state["picked_all"] = None
+                    set_tab_status("Transfer.it", "idle")
+                    try:
+                        pick_all_btn.configure(text="Pick files (all)")
+                    except Exception:
+                        pass
+                    log.delete("1.0", "end")
+                    write(f"{len(files)} files, {_fmt(total)}")
+                    fill_shows(files)
+                    for r in rows:
+                        write(f"{r['folder'].get()}  <-  {r['name']}")
+                    status_var.set("Browse a folder for each show, then Start.")
+                    set_busy(False)
+                elif kind == "finish":
+                    done_line, failed_n, stopped = payload
+                    bar["value"] = 0 if stopped else 100
+                    status_var.set(done_line)
+                    set_tab_status("Transfer.it", "idle" if stopped else ("fail" if failed_n else "ok"))
+                    if failed_n:
+                        write(f"{failed_n} failed. Start again to resume.")
+                    elif not stopped:
+                        write("Done.")
+                    set_busy(False)
+                elif kind == "error":
+                    write(f"error: {payload}")
+                    set_tab_status("Transfer.it", "fail")
+                    set_busy(False)
+                    messagebox.showerror("Failed", str(payload))
+        except queue.Empty:
+            pass
+        root.after(200, pump)
+
+    root.after(200, pump)
+
+    Q_ICON = {"pending": "⏳", "downloading": "⏳", "done": "✅", "failed": "❌", "skipped": "⏭"}
+
+    def refresh_queue() -> None:
+        q_list.delete(0, "end")
+        for q in state["queue"]:
+            mark = "✓" if q["include"] else "✗"
+            icon = Q_ICON.get(q["status"], "")
+            q_list.insert("end", f"{mark} {icon} {q['xh']}   {q['nfiles']} files  {_fmt(q['size'])}   {q['status']}")
+
+    def queue_add(url: str, xh: str, files: list[dict]) -> None:
+        for q in state["queue"]:
+            if q["xh"] == xh:
+                q.update(url=url, files=files, nfiles=len(files),
+                         size=sum(f["size"] for f in files), status="pending")
+                refresh_queue()
+                return
+        state["queue"].append({
+            "url": url, "xh": xh, "files": files, "nfiles": len(files),
+            "size": sum(f["size"] for f in files), "include": True,
+            "status": "pending", "skip": threading.Event(),
+        })
+        refresh_queue()
+
+    def q_sel() -> int | None:
+        sel = q_list.curselection()
+        return sel[0] if sel else None
+
+    def q_include() -> None:
+        i = q_sel()
+        if i is not None:
+            state["queue"][i]["include"] = not state["queue"][i]["include"]
+            refresh_queue()
+            q_list.selection_set(i)  # listbox redraw clears the selection
+
+    def q_skip() -> None:
+        i = q_sel()
+        if i is not None:
+            q = state["queue"][i]
+            if q["status"] == "pending":
+                q["skip"].set()
+                q["status"] = "skipped"
+            elif q["status"] == "skipped":
+                q["skip"].clear()
+                q["status"] = "pending"
+            refresh_queue()
+            q_list.selection_set(i)
+
+    def q_up() -> None:
+        i = q_sel()
+        if i:
+            state["queue"][i - 1], state["queue"][i] = state["queue"][i], state["queue"][i - 1]
+            refresh_queue()
+            q_list.selection_set(i - 1)
+
+    def q_down() -> None:
+        i = q_sel()
+        if i is not None and i < len(state["queue"]) - 1:
+            state["queue"][i + 1], state["queue"][i] = state["queue"][i], state["queue"][i + 1]
+            refresh_queue()
+            q_list.selection_set(i + 1)
+
+    def q_remove() -> None:
+        i = q_sel()
+        if i is not None:
+            del state["queue"][i]
+            refresh_queue()
+            if state["queue"]:
+                q_list.selection_set(min(i, len(state["queue"]) - 1))
+
+    ttk.Button(q_btns, text="Include", command=q_include, width=9).pack(pady=1)
+    ttk.Button(q_btns, text="Skip", command=q_skip, width=9).pack(pady=1)
+    ttk.Button(q_btns, text="Up", command=q_up, width=9).pack(pady=1)
+    ttk.Button(q_btns, text="Down", command=q_down, width=9).pack(pady=1)
+    ttk.Button(q_btns, text="Remove", command=q_remove, width=9).pack(pady=1)
+
+    def save_drives() -> None:
+        data = {r["name"]: r["folder"].get().strip() for r in rows if r["folder"].get().strip()}
+        assignments_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    def fill_shows(files: list[dict]) -> None:
+        for child in show_box.winfo_children():
+            child.destroy()
+        rows.clear()
+        fallback = out_var.get().strip() or ""
+        grouped: dict[str, list[dict]] = {}
+        for f in files:
+            grouped.setdefault(show_of(f["rel"]), []).append(f)
+        for i, name in enumerate(sorted(grouped, key=str.lower)):
+            items = grouped[name]
+            on = tk.BooleanVar(value=True)
+            folder = tk.StringVar(value=saved_drives.get(name) or fallback)
+            if folder.get() and len(folder.get()) <= 3 and folder.get()[1:2] == ":":
+                folder.set("")
+            ttk.Checkbutton(show_box, variable=on).grid(row=i, column=0, padx=4, pady=2)
+            ttk.Label(
+                show_box,
+                text=f"{name}   ({len(items)} files, {_fmt(sum(x['size'] for x in items))})",
+                width=42,
+            ).grid(row=i, column=1, sticky="w")
+            folder_box = ttk.Combobox(show_box, textvariable=folder, values=paths or [fallback], width=36)
+            folder_box.grid(row=i, column=2, padx=6, sticky="ew")
+
+            def browse_show(var=folder, show_name=name) -> None:
+                start = var.get().strip() or fallback
+                chosen = filedialog.askdirectory(
+                    title=f"Folder for {show_name}",
+                    initialdir=start if Path(start).is_dir() else str(Path(start).anchor or start),
+                    parent=root,
+                )
+                if chosen:
+                    var.set(chosen)
+                    save_drives()
+
+            ttk.Button(show_box, text="Browse", command=browse_show).grid(row=i, column=3, padx=4)
+            picked: set[str] | None = None
+            row = {"name": name, "on": on, "folder": folder, "files": items, "picked": picked}
+            rows.append(row)
+
+            def pick_files(this=row) -> None:
+                win = tk.Toplevel(root)
+                win.title(f"Pick files — {this['name']}")
+                win.geometry("760x520")
+                win.configure(bg=T("bg"))
+                box = ttk.Frame(win, padding=10)
+                box.pack(fill="both", expand=True)
+                ttk.Label(box, text="Untick anything you do not want. Tick a folder to take all of it.").pack(anchor="w")
+                cv = tk.Canvas(box, bg=T("bg"), highlightthickness=0)
+                sb = ttk.Scrollbar(box, orient="vertical", command=cv.yview)
+                inner = ttk.Frame(cv)
+                inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+                cv.create_window((0, 0), window=inner, anchor="nw")
+                cv.configure(yscrollcommand=sb.set)
+                cv.pack(side="left", fill="both", expand=True, pady=8)
+                sb.pack(side="right", fill="y", pady=8)
+                groups: dict[str, list[dict]] = {}
+                for item in this["files"]:
+                    parent = str(item["rel"].parent)
+                    groups.setdefault(parent, []).append(item)
+                chosen = set(this["picked"]) if this["picked"] is not None else {str(f["rel"]) for f in this["files"]}
+                vars_by_rel: dict[str, tk.BooleanVar] = {}
+                row_i = 0
+                for folder_name in sorted(groups, key=str.lower):
+                    kids = groups[folder_name]
+                    folder_on = tk.BooleanVar(value=all(str(f["rel"]) in chosen for f in kids))
+
+                    def toggle_folder(var=folder_on, members=kids) -> None:
+                        for f in members:
+                            vars_by_rel[str(f["rel"])].set(var.get())
+
+                    ttk.Checkbutton(inner, variable=folder_on, command=toggle_folder).grid(row=row_i, column=0, sticky="w")
+                    ttk.Label(inner, text=f"{folder_name}   ({len(kids)} files)").grid(row=row_i, column=1, sticky="w")
+                    row_i += 1
+                    for f in kids:
+                        var = tk.BooleanVar(value=str(f["rel"]) in chosen)
+                        vars_by_rel[str(f["rel"])] = var
+                        ttk.Checkbutton(inner, variable=var).grid(row=row_i, column=0, padx=(18, 0))
+                        ttk.Label(inner, text=f"{f['name']}   {_fmt(f['size'])}").grid(row=row_i, column=1, sticky="w")
+                        row_i += 1
+
+                def save_pick() -> None:
+                    selected = {rel for rel, var in vars_by_rel.items() if var.get()}
+                    this["picked"] = None if len(selected) == len(this["files"]) else selected
+                    label = "all files" if this["picked"] is None else f"{len(selected)} files"
+                    this["pick_btn"].configure(text=f"Files ({label})")
+                    win.destroy()
+
+                ttk.Button(box, text="Use these", command=save_pick).pack(anchor="w")
+
+            pick_btn = ttk.Button(show_box, text="Files (all)", command=pick_files)
+            pick_btn.grid(row=i, column=4, padx=4)
+            row["pick_btn"] = pick_btn
+        show_box.columnconfigure(2, weight=1)
+        save_drives()
+
+    def write(line: str) -> None:
+        log.insert("end", line + "\n")
+        log.see("end")
+
+    def set_busy(busy: bool) -> None:
+        start_btn.configure(state="disabled" if busy else "normal")
+        list_btn.configure(state="disabled" if busy else "normal")
+        pick_all_btn.configure(state="disabled" if busy else "normal")
+        stop_btn.configure(state="normal" if busy else "disabled")
+        pause_btn.configure(state="normal" if busy else "disabled")
+        if not busy:
+            pause_btn.configure(text="Pause")
+
+    def goto_gofile_tab() -> None:
+        """When embedded in the app, switch the main notebook to the Gofile tab."""
+        def find(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, ttk.Notebook):
+                    for i, tab in enumerate(child.tabs()):
+                        if str(child.tab(tab, "text")) == "Gofile":
+                            child.select(i)
+                            return True
+                if find(child):
+                    return True
+            return False
+        try:
+            find(root)
+        except tk.TclError:
+            pass
+
+    def open_folder() -> None:
+        folder = out_var.get().strip()
+        if folder and Path(folder).is_dir():
+            open_path(folder)
+
+    def pick_all_files() -> None:
+        """Pick individual files from the whole share, across every show."""
+        files = state.get("all_files") or []
+        if not files:
+            messagebox.showinfo("Files", "List files first.")
+            return
+        win = tk.Toplevel(root)
+        win.title("Pick files - all shows")
+        win.geometry("760x520")
+        win.configure(bg=T("bg"))
+        box = ttk.Frame(win, padding=10)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text="Untick anything you do not want. Tick a folder to take all of it.").pack(anchor="w")
+        cv = tk.Canvas(box, bg=T("bg"), highlightthickness=0)
+        sb = ttk.Scrollbar(box, orient="vertical", command=cv.yview)
+        inner = ttk.Frame(cv)
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.create_window((0, 0), window=inner, anchor="nw")
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True, pady=8)
+        sb.pack(side="right", fill="y", pady=8)
+        groups: dict[str, list[dict]] = {}
+        for item in files:
+            groups.setdefault(str(item["rel"].parent), []).append(item)
+        chosen = state.get("picked_all")
+        if chosen is None:
+            chosen = {str(f["rel"]) for f in files}
+        vars_by_rel: dict[str, tk.BooleanVar] = {}
+        row_i = 0
+        for folder_name in sorted(groups, key=str.lower):
+            kids = groups[folder_name]
+            folder_on = tk.BooleanVar(value=all(str(f["rel"]) in chosen for f in kids))
+
+            def toggle_folder(var=folder_on, members=kids) -> None:
+                for f in members:
+                    vars_by_rel[str(f["rel"])].set(var.get())
+
+            ttk.Checkbutton(inner, variable=folder_on, command=toggle_folder).grid(row=row_i, column=0, sticky="w")
+            ttk.Label(inner, text=f"{folder_name}   ({len(kids)} files)").grid(row=row_i, column=1, sticky="w")
+            row_i += 1
+            for f in kids:
+                var = tk.BooleanVar(value=str(f["rel"]) in chosen)
+                vars_by_rel[str(f["rel"])] = var
+                ttk.Checkbutton(inner, variable=var).grid(row=row_i, column=0, padx=(18, 0))
+                ttk.Label(inner, text=f"{f['name']}   {_fmt(f['size'])}").grid(row=row_i, column=1, sticky="w")
+                row_i += 1
+
+        def all_on() -> None:
+            for var in vars_by_rel.values():
+                var.set(True)
+
+        def all_off() -> None:
+            for var in vars_by_rel.values():
+                var.set(False)
+
+        def save_pick() -> None:
+            selected = {rel for rel, var in vars_by_rel.items() if var.get()}
+            state["picked_all"] = None if len(selected) == len(files) else selected
+            label = "all files" if state["picked_all"] is None else f"{len(selected)} files"
+            pick_all_btn.configure(text=f"Pick files ({label})")
+            win.destroy()
+
+        btns = ttk.Frame(box)
+        btns.pack(anchor="w", pady=(8, 0))
+        ttk.Button(btns, text="All", command=all_on).pack(side="left")
+        ttk.Button(btns, text="None", command=all_off).pack(side="left", padx=6)
+        ttk.Button(btns, text="Use these", command=save_pick).pack(side="left", padx=6)
+
+    def run_list() -> None:
+        urls = get_urls()
+        if not urls:
+            messagebox.showinfo("Links", "Paste at least one transfer.it link, one per line.")
+            return
+        if any("gofile.io" in u for u in urls):
+            messagebox.showinfo("Gofile", "Gofile links are handled in the Gofile tab.")
+            goto_gofile_tab()
+            return
+        only = only_var.get().strip().lower()
+        password = password_var.get()
+        set_busy(True)
+        set_tab_status("Transfer.it", "busy")
+        status_var.set("Listing... the window stays usable.")
+        write("Listing...")
+
+        def work() -> None:
+            try:
+                all_files: list[dict] = []
+                bad: list[str] = []
+                for i, u in enumerate(urls, 1):
+                    uiq.put(("status", f"Listing {i}/{len(urls)}..."))
+                    try:
+                        hx = parse_xh(u)
+                        nodes = list_nodes(hx)
+                        created = link_created_ts(nodes)
+                        files = build_files(nodes)
+                        for f in files:
+                            f["src_xh"] = hx  # remember which share this file came from
+                        all_files.extend(files)
+                        add_link(u, "download", "transfer.it", created=created, expiry_days=90, note="from share" if created else "first seen", size=sum(f["size"] for f in files))
+                        uiq.put(("write", f"[ok] {hx}  ({len(files)} files, {_fmt(sum(f['size'] for f in files))})"))
+                        uiq.put(("queue_add", (u, hx, files)))
+                    except (Exception, SystemExit) as exc:  # noqa: BLE001
+                        msg = str(exc)
+                        if "-9" in msg:
+                            msg = "Share not found (MEGA -9). Link should be https://transfer.it/t/HANDLE and the share must still exist."
+                        if not msg:
+                            msg = "empty or unexpected response from the share"
+                        bad.append(f"{u}: {msg}")
+                        uiq.put(("write", f"[fail] {u}: {msg}"))
+                if only:
+                    all_files = [f for f in all_files if only in str(f["rel"]).lower()]
+                if not all_files:
+                    raise RuntimeError("; ".join(bad) or "no files found")
+                uiq.put(("show", (all_files, sum(f["size"] for f in all_files))))
+                if bad:
+                    uiq.put(("write", f"{len(bad)} link(s) failed, the rest are listed."))
+            except Exception as exc:  # noqa: BLE001
+                uiq.put(("error", str(exc)))
+
+        mk_thread(work).start()
+
+    def run_download() -> None:
+        urls = get_urls()
+        if not urls:
+            messagebox.showinfo("Links", "Paste at least one transfer.it link, one per line.")
+            return
+        if any("gofile.io" in u for u in urls):
+            messagebox.showinfo("Gofile", "Gofile links are handled in the Gofile tab.")
+            goto_gofile_tab()
+            return
+        folder = out_var.get().strip()
+        if not folder:
+            messagebox.showinfo("Paths", "Add at least one folder first.")
+            browse_paths()
+            folder = out_var.get().strip()
+            if not folder:
+                return
+        out = Path(folder)
+        out.mkdir(parents=True, exist_ok=True)
+        remember.write_text(str(out), encoding="utf-8")
+        save_setting("ti_folder", str(out))
+        save_drives()
+        only = only_var.get().strip().lower()
+        nfiles = max(1, int(files_var.get() or 3))
+        nconns = max(1, int(conns_var.get() or 6))
+        save_setting("ti_files", nfiles)
+        save_setting("ti_conns", nconns)
+        save_setting("ti_limit", float(limit_var.get() or 0))
+        limiter = RateLimiter()
+        limiter.set_mbps(float(limit_var.get() or 0))
+        chosen = [r for r in rows if r["on"].get()] if rows else []
+        picked_all = state.get("picked_all")
+        plan = []
+        if chosen:
+            for r in chosen:
+                folder = r["folder"].get().strip() or str(out)
+                if len(folder) == 2 and folder[1] == ":":
+                    folder += "\\"
+                dest_root = Path(folder)
+                for item in r["files"]:
+                    if only and only not in str(item["rel"]).lower():
+                        continue
+                    if r.get("picked") is not None and str(item["rel"]) not in r["picked"]:
+                        continue
+                    if picked_all is not None and str(item["rel"]) not in picked_all:
+                        continue
+                    plan.append((item, dest_root / item["name"] if item["name"].lower().endswith(".zip") else dest_root / rel_inside_show(item["rel"])))
+        # Build the queue from the pasted links. Anything not listed yet gets
+        # listed when the queue starts, so fresh links work without List files.
+        for u in urls:
+            try:
+                hx = parse_xh(u)
+            except (ValueError, SystemExit):
+                continue
+            if not any(q["xh"] == hx for q in state["queue"]):
+                state["queue"].append({
+                    "url": u, "xh": hx, "files": None, "nfiles": 0, "size": 0,
+                    "include": True, "status": "pending", "skip": threading.Event(),
+                })
+        entries = [q for q in state["queue"] if q["include"]]
+        if not entries:
+            messagebox.showinfo("Queue", "No links in the queue - include at least one, or list files first.")
+            return
+        # Retry failed links, keep done and user-skipped entries as they are.
+        for q in entries:
+            if q["status"] == "failed":
+                q["status"] = "pending"
+                q["skip"].clear()
+        refresh_queue()
+        cancel = threading.Event()
+        pause = threading.Event()
+        state["cancel"] = cancel
+        state["pause"] = pause
+        set_busy(True)
+        set_tab_status("Transfer.it", "busy")
+        log.delete("1.0", "end")
+        if plan:
+            for r in chosen:
+                write(f"{r['name']}  ->  {r['folder'].get().strip()}")
+        else:
+            write(f"Export folder: {out}")
+
+        def work() -> None:
+            failed: list[str] = []
+            lock = threading.Lock()
+            try:
+                # Phase 1: list anything not listed yet.
+                for q in entries:
+                    if cancel.is_set():
+                        break
+                    if q["files"] is not None:
+                        continue
+                    uiq.put(("status", f"Listing {q['xh']}..."))
+                    try:
+                        nodes = list_nodes(q["xh"])
+                        files = build_files(nodes)
+                        for f in files:
+                            f["src_xh"] = q["xh"]
+                        created = link_created_ts(nodes)
+                        q["files"] = files
+                        q["nfiles"] = len(files)
+                        q["size"] = sum(f["size"] for f in files)
+                        add_link(q["url"], "download", "transfer.it", created=created, expiry_days=90, note="downloaded" if created else "first seen", size=q["size"], downloaded=True)
+                        uiq.put(("write", f"[ok] {q['xh']}  ({len(files)} files, {_fmt(q['size'])})"))
+                    except (Exception, SystemExit) as exc:  # noqa: BLE001
+                        msg = str(exc) or "empty or unexpected response from the share"
+                        q["status"] = "failed"
+                        failed.append(f"{q['xh']}: {msg}")
+                        uiq.put(("write", f"[fail] {q['url']}: {msg}"))
+                    uiq.put(("queue", None))
+
+                # Phase 2: total size across the whole queue -> one progress bar.
+                total = 0
+                for q in entries:
+                    if q["status"] in ("failed", "skipped") or q["skip"].is_set():
+                        continue
+                    if plan:
+                        total += sum(it["size"] for it, _d in plan if it.get("src_xh") == q["xh"])
+                    else:
+                        total += q["size"]
+                progress = Progress(total)
+                state["progress"] = progress
+                uiq.put(("write", f"Queue: {len(entries)} link(s), {_fmt(total)}"))
+
+                # Phase 3: download each link in queue order.
+                for q in entries:
+                    if cancel.is_set():
+                        break
+                    if q["status"] in ("failed", "skipped") or q["skip"].is_set():
+                        continue
+                    if plan:
+                        jobs = [(it, d) for (it, d) in plan if it.get("src_xh") == q["xh"]]
+                    else:
+                        files = [f for f in (q["files"] or []) if not only or only in str(f["rel"]).lower()]
+                        if picked_all is not None:
+                            files = [f for f in files if str(f["rel"]) in picked_all]
+                        jobs = [(f, out / (f["name"] if str(f["name"]).lower().endswith(".zip") else rel_inside_show(f["rel"]))) for f in files]
+                    if not jobs:
+                        q["status"] = "skipped"
+                        uiq.put(("write", f"[skip] {q['xh']} - nothing selected for it"))
+                        uiq.put(("queue", None))
+                        continue
+                    q["status"] = "downloading"
+                    uiq.put(("queue", None))
+                    uiq.put(("write", f"== {q['xh']}  ({len(jobs)} files) =="))
+                    qskip = q["skip"]
+                    entry_failed: list[str] = []
+
+                    def job(pair: tuple, qskip=qskip, entry_failed=entry_failed) -> None:
+                        item, dest = pair
+                        # Pause / skip wait here; in-flight chunks always finish.
+                        while (pause.is_set() or qskip.is_set()) and not cancel.is_set():
+                            time.sleep(0.2)
+                        if cancel.is_set() or qskip.is_set():
+                            return
+                        try:
+                            if item.get("link"):
+                                status = gf_download_one(item, dest, nconns, progress, cancel)
+                            else:
+                                status = download_one(item.get("src_xh") or q["xh"], item, dest, nconns, 1024 * 1024, progress, cancel, limiter)
+                            session_note(status == "ok", item.get("size", 0) if status == "ok" else 0)
+                            uiq.put(("write", f"[{status}] {dest}"))
+                        except Cancelled:
+                            return
+                        except Exception as exc:  # noqa: BLE001
+                            session_note(False)
+                            with lock:
+                                failed.append(f"{dest}: {exc}")
+                            entry_failed.append(str(exc))
+                            crash = f"[fail] {item['name']}: {exc}\n"
+                            (APP_DIR / "transferit_download_error.log").open("a", encoding="utf-8").write(crash)
+                            uiq.put(("write", f"[fail] {item['name']}: {exc}"))
+
+                    with ThreadPoolExecutor(max_workers=nfiles) as pool:
+                        futs = [pool.submit(job, pair) for pair in jobs]
+                        for fut in as_completed(futs):
+                            if cancel.is_set():
+                                break
+                            fut.result()
+                    if cancel.is_set():
+                        break
+                    if qskip.is_set():
+                        q["status"] = "skipped"
+                    elif entry_failed:
+                        q["status"] = "failed"
+                    else:
+                        q["status"] = "done"
+                    if q["status"] in ("done", "failed"):
+                        add_link(q["url"], "download", "transfer.it", expiry_days=90, note="downloaded", size=q["size"], downloaded=True)
+                    uiq.put(("queue", None))
+
+                stopped = cancel.is_set()
+                if not stopped and failed:
+                    toast(f"Transfer.it done with {len(failed)} failure(s)", "fail")
+                elif not stopped:
+                    toast("Transfer.it download complete", "ok")
+                uiq.put(("finish", (
+                    "Stopped. Run again to resume." if stopped else progress.line("done"),
+                    len(failed),
+                    stopped,
+                )))
+            except Exception as exc:  # noqa: BLE001
+                import traceback
+                (APP_DIR / "transferit_download_error.log").write_text(
+                    traceback.format_exc(), encoding="utf-8"
+                )
+                uiq.put(("error", str(exc)))
+
+        state["thread"] = mk_thread(work)
+        state["thread"].start()
+
+        def tick() -> None:
+            progress = state.get("progress")
+            if progress is not None:
+                pct, avg, current = progress.sample()
+                bar["value"] = pct
+                rate = current or avg
+                left = max(0, progress.total - progress.done)
+                eta = _fmt_eta(left / rate) if rate > 1 else "--"
+                speed_var.set(f"Speed: {_fmt(current)}/s    average {_fmt(avg)}/s    ETA {eta}")
+                status_var.set(progress.line())
+                set_mini(status_var.get(), pct)
+            if state["thread"] is not None and state["thread"].is_alive():
+                root.after(500, tick)
+
+        root.after(500, tick)
+
+    def stop() -> None:
+        if state["cancel"] is not None:
+            state["cancel"].set()
+            status_var.set("Stopping after the current chunk...")
+            write("Stopping...")
+
+    def toggle_pause() -> None:
+        p = state.get("pause")
+        if p is None:
+            return
+        if p.is_set():
+            p.clear()
+            pause_btn.configure(text="Pause")
+            status_var.set("Resuming...")
+            write("Resuming...")
+        else:
+            p.set()
+            pause_btn.configure(text="Resume")
+            status_var.set("Paused - current chunks finish, then it waits.")
+            write("Paused...")
+
+    list_btn = ttk.Button(buttons, text="List files", command=run_list)
+    list_btn.pack(side="left")
+    pick_all_btn = ttk.Button(buttons, text="Pick files (all)", command=pick_all_files)
+    pick_all_btn.pack(side="left", padx=8)
+    start_btn = ttk.Button(buttons, text="Start download", command=run_download)
+    start_btn.pack(side="left", padx=8)
+    pause_btn = ttk.Button(buttons, text="Pause", command=toggle_pause, state="disabled")
+    pause_btn.pack(side="left", padx=8)
+    stop_btn = ttk.Button(buttons, text="Stop", command=stop, state="disabled")
+    stop_btn.pack(side="left")
+    ttk.Button(buttons, text="Open folder", command=open_folder).pack(side="right")
+
+    if owns_root:
+        fit_window(root, 780, 560)
+        root.mainloop()
+
+
+SPEED_MAP = {"Light": 1, "~5 MB/s": 1, "~10 MB/s": 2, "~20 MB/s": 3, "~50 MB/s": 6, "Maximum": 6}
+
+
+def build_upload(parent) -> None:
+    import shutil
+    import tempfile
+    import traceback
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = parent.winfo_toplevel()
+    BG = T("bg")
+    ENTRY_BG = T("entry")
+    ACCENT = T("accent")
+    LOG_BG = T("log")
+
+    paths: list[str] = []
+    memory_path = (APP_DIR / ".last_upload.json")
+    saved = {}
+    if memory_path.exists():
+        try:
+            saved = json.loads(memory_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            saved = {}
+    title_var = tk.StringVar(value=saved.get("title") or "")
+    sender_var = tk.StringVar(value=saved.get("sender") or "")
+    pass_var = tk.StringVar()
+    expiry_var = tk.StringVar(value=saved.get("expiry") or "90d")
+    speed_var = tk.StringVar(value=saved.get("speed") or "Light")
+    status_var = tk.StringVar(value="Ready")
+    state = {"url": None, "busy": False, "stop": False,
+             "stopped_reported": False, "thread": None, "uiq": None}
+
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(1, weight=1)
+
+    ttk.Label(frm, text="Files / folders").grid(row=0, column=0, sticky="nw", pady=(0, 4))
+    list_frame = ttk.Frame(frm)
+    list_frame.grid(row=0, column=1, sticky="nsew", pady=(0, 4), padx=(0, 8))
+    list_frame.columnconfigure(0, weight=1)
+    list_frame.rowconfigure(0, weight=1)
+    listbox = tk.Listbox(
+        list_frame, height=6, bg=ENTRY_BG, fg=T("fg"),
+        selectbackground=ACCENT, selectforeground="white",
+        font=("Consolas", 10), relief="flat", highlightthickness=1,
+        highlightbackground=T("hilite"), activestyle="none",
+    )
+    sb = ttk.Scrollbar(list_frame, orient="vertical", command=listbox.yview)
+    listbox.configure(yscrollcommand=sb.set)
+    listbox.grid(row=0, column=0, sticky="nsew")
+    sb.grid(row=0, column=1, sticky="ns")
+
+    def refresh() -> None:
+        listbox.delete(0, "end")
+        for p in paths:
+            listbox.insert("end", Path(p).name or p)
+
+    def add_files() -> None:
+        files = filedialog.askopenfilenames(parent=root, title="Select files")
+        for f in files or []:
+            if f not in paths:
+                paths.append(f)
+        refresh()
+
+    def add_folder() -> None:
+        folder = filedialog.askdirectory(parent=root, title="Select folder")
+        if folder and folder not in paths:
+            paths.append(folder)
+            refresh()
+
+    def clear() -> None:
+        paths.clear()
+        refresh()
+
+    def remove() -> None:
+        for i in reversed(listbox.curselection()):
+            del paths[i]
+        refresh()
+
+    btns = ttk.Frame(frm)
+    btns.grid(row=0, column=2, sticky="ne")
+    ttk.Button(btns, text="Files", command=add_files, width=10).pack(pady=2)
+    ttk.Button(btns, text="Folders", command=add_folder, width=10).pack(pady=2)
+    ttk.Button(btns, text="Remove", command=remove, width=10).pack(pady=2)
+    ttk.Button(btns, text="Clear", command=clear, width=10).pack(pady=2)
+
+    ttk.Label(frm, text="Title").grid(row=1, column=0, sticky="w", pady=6)
+    title_entry = tk.Entry(
+        frm, textvariable=title_var, bg=ENTRY_BG, fg=T("fg"), insertbackground=T("fg"),
+        relief="flat", highlightthickness=1, highlightbackground=T("hilite"), font=("Segoe UI", 11),
+    )
+    title_entry.grid(row=1, column=1, columnspan=2, sticky="ew", pady=6, ipady=4)
+    ttk.Label(frm, text="Sender email").grid(row=2, column=0, sticky="w", pady=6)
+    tk.Entry(
+        frm, textvariable=sender_var, bg=ENTRY_BG, fg=T("fg"), insertbackground=T("fg"),
+        relief="flat", highlightthickness=1, highlightbackground=T("hilite"), font=("Segoe UI", 11),
+    ).grid(row=2, column=1, columnspan=2, sticky="ew", pady=6, ipady=4)
+    ttk.Label(frm, text="Description").grid(row=3, column=0, sticky="nw", pady=6)
+    desc = tk.Text(
+        frm, height=3, bg=ENTRY_BG, fg=T("fg"), insertbackground=T("fg"),
+        font=("Segoe UI", 10), relief="flat", wrap="word",
+        highlightthickness=1, highlightbackground=T("hilite"),
+    )
+    desc.grid(row=3, column=1, columnspan=2, sticky="ew", pady=6)
+    if saved.get("description"):
+        desc.insert("1.0", saved["description"])
+
+    def save_memory(*_args) -> None:
+        try:
+            data = {
+                "title": title_var.get(),
+                "description": desc.get("1.0", "end").rstrip("\n"),
+                "sender": sender_var.get(),
+                "expiry": expiry_var.get(),
+                "speed": speed_var.get(),
+            }
+        except Exception:
+            return  # widgets already gone (window closing)
+        try:
+            memory_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    title_var.trace_add("write", save_memory)
+    sender_var.trace_add("write", save_memory)
+    desc.bind("<KeyRelease>", save_memory)
+    desc.bind("<FocusOut>", save_memory)
+    desc.bind("<<Paste>>", lambda e: root.after(80, save_memory))
+    root.bind("<Destroy>", lambda e: save_memory() if e.widget is root else None, add="+")
+    ttk.Label(frm, text="Password").grid(row=4, column=0, sticky="w", pady=6)
+    tk.Entry(
+        frm, textvariable=pass_var, show="*", bg=ENTRY_BG, fg=T("fg"), insertbackground=T("fg"),
+        relief="flat", highlightthickness=1, highlightbackground=T("hilite"), font=("Segoe UI", 11),
+    ).grid(row=4, column=1, columnspan=2, sticky="ew", pady=6, ipady=4)
+
+    style = ttk.Style(root)
+    style.configure("Dark.TCombobox", fieldbackground=ENTRY_BG, background=ENTRY_BG, foreground=T("fg"), arrowcolor=T("fg"))
+    style.map(
+        "Dark.TCombobox",
+        fieldbackground=[("readonly", ENTRY_BG)],
+        foreground=[("readonly", T("fg"))],
+        background=[("readonly", ENTRY_BG)],
+        selectbackground=[("readonly", ACCENT)],
+        selectforeground=[("readonly", T("bg"))],
+    )
+    opt = ttk.Frame(frm)
+    opt.grid(row=5, column=0, columnspan=3, sticky="w", pady=10)
+    ttk.Label(opt, text="Expiry").pack(side="left")
+    ttk.Combobox(
+        opt, textvariable=expiry_var, values=["1d", "3d", "7d", "14d", "30d", "90d"],
+        width=8, state="readonly", style="Dark.TCombobox",
+    ).pack(side="left", padx=(8, 20))
+    ttk.Label(opt, text="Connections").pack(side="left")
+    ttk.Combobox(
+        opt, textvariable=speed_var, values=list(SPEED_MAP.keys()),
+        width=12, state="readonly", style="Dark.TCombobox",
+    ).pack(side="left", padx=(8, 0))
+    ttk.Label(opt, text="Light = low RAM, 50 MB/s = 6 connections").pack(side="left", padx=(8, 0))
+
+    bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    bar.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+    ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
+    log = tk.Text(
+        frm, height=7, bg=LOG_BG, fg=T("log_fg"), insertbackground=T("fg"),
+        font=("Consolas", 10), relief="flat", wrap="word", state="disabled",
+    )
+    log.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=4)
+    frm.rowconfigure(0, weight=1)
+    frm.rowconfigure(8, weight=1)
+
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+    upload_btn = ttk.Button(buttons, text="Upload")
+    upload_btn.pack(side="left")
+    stop_btn = ttk.Button(buttons, text="Stop", state="disabled")
+    stop_btn.pack(side="left", padx=8)
+    copy_btn = ttk.Button(buttons, text="Copy link", state="disabled")
+    copy_btn.pack(side="left")
+
+    def log_write(text: str) -> None:
+        log.configure(state="normal")
+        log.insert("end", text + "\n")
+        log.see("end")
+        log.configure(state="disabled")
+
+    def set_busy(busy: bool) -> None:
+        state["busy"] = busy
+        upload_btn.configure(state="disabled" if busy else "normal")
+        stop_btn.configure(state="normal" if busy else "disabled")
+        copy_btn.configure(state="normal" if (not busy and state["url"]) else "disabled")
+
+    def start() -> None:
+        if state["busy"] or not paths:
+            if not paths:
+                messagebox.showwarning("Empty", "Add at least one file or folder.")
+            return
+        try:
+            from transferit import Transferit
+        except ImportError:
+            messagebox.showerror("Missing package", "Run: pip install transferit-py")
+            return
+        state["stop"] = False
+        state["stopped_reported"] = False
+        set_busy(True)
+        set_tab_status("Upload", "busy")
+        bar["value"] = 0
+        status_var.set("Preparing...")
+        log.configure(state="normal")
+        log.delete("1.0", "end")
+        log.configure(state="disabled")
+        state["url"] = None
+        title = title_var.get().strip() or None
+        message = desc.get("1.0", "end").strip() or None
+        password = pass_var.get().strip() or None
+        sender = sender_var.get().strip() or None
+        expiry = expiry_var.get() or "90d"
+        conc = SPEED_MAP.get(speed_var.get(), 1)
+        kwargs = {"title": title, "concurrency": conc}
+        if sender:
+            kwargs["sender"] = sender
+            if message:
+                kwargs["message"] = message
+            if password:
+                kwargs["password"] = password
+            if expiry:
+                kwargs["expiry"] = expiry
+        else:
+            if message or password or (expiry and expiry != "90d"):
+                pass  # no account: skip message, password, expiry
+        items = list(paths)
+        uiq: queue.Queue = queue.Queue()
+        state["uiq"] = uiq
+
+        def pump() -> None:
+            try:
+                while True:
+                    kind, payload = uiq.get_nowait()
+                    if kind == "log":
+                        log_write(payload)
+                    elif kind == "status":
+                        status_var.set(payload)
+                    elif kind == "bar":
+                        bar["value"] = payload
+                    elif kind == "done":
+                        if state["stopped_reported"]:
+                            log_write("Note: the stopped upload finished in the background.")
+                        else:
+                            state["url"] = payload
+                            set_tab_status("Upload", "ok")
+                            toast("Upload complete", "ok")
+                            session_note(True)
+                            set_busy(False)
+                            try:
+                                days = _parse_expiry_days(expiry)
+                                add_link(payload, "upload", "transfer.it", expiry_days=days, title=title or "")
+                            except Exception:
+                                pass
+                    elif kind == "stopped":
+                        state["stopped_reported"] = True
+                        if payload == "force":
+                            status_var.set("Stopped (the upload may still finish in the background).")
+                            log_write("Stop forced after 6s - the upload library ignored the stop request. It may still complete in the background.")
+                        else:
+                            status_var.set("Stopped")
+                        set_tab_status("Upload", "idle")
+                        set_busy(False)
+                    elif kind == "fail":
+                        if state["stopped_reported"]:
+                            log_write(f"Note: the stopped upload failed in the background: {payload}")
+                        else:
+                            log_write(f"Error: {payload}")
+                            status_var.set("Failed")
+                            set_tab_status("Upload", "fail")
+                            set_busy(False)
+                            messagebox.showerror("Upload failed", str(payload))
+            except queue.Empty:
+                pass
+            if state["busy"]:
+                root.after(200, pump)
+
+        def worker() -> None:
+            temp_dir = None
+            try:
+                if os.name == "nt":
+                    try:
+                        import ctypes
+                        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
+                    except Exception:
+                        pass
+                if not sender:
+                    uiq.put(("log", "No email. Uploading with no account. Password, description, and expiry are skipped."))
+                if len(items) == 1 and Path(items[0]).is_dir():
+                    upload_path = Path(items[0])
+                    uiq.put(("log", f"Uploading folder: {upload_path.name}"))
+                else:
+                    temp_dir = tempfile.mkdtemp(prefix="transferit_")
+                    uiq.put(("log", f"Bundling {len(items)} item(s) into one transfer..."))
+                    uiq.put(("status", "Bundling..."))
+
+                    def link_into(src_path: Path, dest: Path) -> str:
+                        if src_path.is_dir():
+                            try:
+                                os.symlink(src_path, dest, target_is_directory=True)
+                                return "linked"
+                            except OSError:
+                                pass
+                            if os.name == "nt":
+                                import subprocess
+                                r = subprocess.run(
+                                    ["cmd", "/c", "mklink", "/J", str(dest), str(src_path)],
+                                    capture_output=True, text=True,
+                                )
+                                if r.returncode == 0:
+                                    return "junction"
+                            raise OSError(f"could not link {src_path.name}. No copy was made.")
+                        try:
+                            os.link(src_path, dest)
+                            return "linked"
+                        except OSError:
+                            pass
+                        try:
+                            os.symlink(src_path, dest)
+                            return "linked"
+                        except OSError:
+                            pass
+                        raise OSError(f"could not link {src_path.name}. No copy was made.")
+
+                    for i, src in enumerate(items, 1):
+                        if state["stop"]:
+                            raise InterruptedError("Stopped")
+                        src_path = Path(src)
+                        dest = Path(temp_dir) / src_path.name
+                        n = 1
+                        while dest.exists():
+                            dest = Path(temp_dir) / f"{src_path.stem}_{n}{src_path.suffix}"
+                            n += 1
+                        how = link_into(src_path, dest)
+                        uiq.put(("log", f"  [{i}/{len(items)}] {src_path.name} ({how})"))
+                    upload_path = Path(temp_dir)
+                    uiq.put(("log", "Bundle ready. Starting upload..."))
+
+                prog = {"start": time.monotonic(), "last_t": time.monotonic(), "last_sent": 0, "spd": 0.0}
+
+                def on_progress(sent, total):
+                    if state["stop"]:
+                        raise InterruptedError("Stopped")
+                    if not total:
+                        return
+                    now = time.monotonic()
+                    pct = sent / total * 100
+                    elapsed = now - prog["start"]
+                    avg = sent / elapsed if elapsed else 0
+                    dt = now - prog["last_t"]
+                    if dt >= 0.4:
+                        prog["spd"] = (sent - prog["last_sent"]) / dt
+                        prog["last_t"] = now
+                        prog["last_sent"] = sent
+                    eta = (total - sent) / prog["spd"] if prog["spd"] else 0
+                    uiq.put(("bar", pct))
+                    uiq.put(("status", f"{pct:.1f}%  {_fmt(sent)}/{_fmt(total)}  now {_fmt(prog['spd'])}/s  avg {_fmt(avg)}/s  ETA {_fmt_eta(eta)}"))
+
+                def on_file_start(fileno, path, size):
+                    uiq.put(("log", f"-> {path.name}  ({_fmt(size)})"))
+
+                def on_file_done(fileno, path, size):
+                    uiq.put(("log", f"ok {path.name}"))
+
+                kwargs["on_progress"] = on_progress
+                kwargs["on_file_start"] = on_file_start
+                kwargs["on_file_done"] = on_file_done
+                with Transferit(default_concurrency=conc) as tx:
+                    result = tx.upload(upload_path, **kwargs)
+                uiq.put(("log", f"{result.url}\nSize: {result.total_bytes:,} bytes  |  Files: {result.file_count}"))
+                uiq.put(("bar", 100))
+                uiq.put(("status", "Upload complete"))
+                uiq.put(("done", result.url))
+            except InterruptedError:
+                uiq.put(("log", "Upload stopped."))
+                uiq.put(("stopped", None))
+            except Exception as exc:  # noqa: BLE001
+                err = traceback.format_exc()
+                (APP_DIR / "transferit_upload_error.log").write_text(err, encoding="utf-8")
+                uiq.put(("log", err))
+                uiq.put(("fail", str(exc)))
+            finally:
+                if temp_dir and Path(temp_dir).exists():
+                    bundle = Path(temp_dir)
+                    for child in list(bundle.iterdir()):
+                        is_link = child.is_symlink() or (hasattr(child, "is_junction") and child.is_junction())
+                        try:
+                            if is_link or child.is_dir():
+                                # rmdir removes a junction without touching the real folder
+                                try:
+                                    child.rmdir()
+                                except OSError:
+                                    if os.name == "nt":
+                                        import subprocess
+                                        subprocess.run(["cmd", "/c", "rmdir", str(child)], capture_output=True)
+                                    else:
+                                        child.unlink(missing_ok=True)
+                            else:
+                                child.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    try:
+                        bundle.rmdir()
+                    except OSError:
+                        if os.name == "nt":
+                            import subprocess
+                            subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", str(bundle)], capture_output=True)
+                    uiq.put(("log", "Temp bundle deleted."))
+
+        root.after(200, pump)
+        state["thread"] = mk_thread(worker)
+        state["thread"].start()
+
+    def do_stop() -> None:
+        if state["busy"]:
+            state["stop"] = True
+            status_var.set("Stopping...")
+            # Watchdog: if the library ignores the stop request (exception
+            # swallowed between chunks), unblock the UI after 6s anyway.
+            uiq = state.get("uiq")
+            if uiq is not None:
+                def watchdog() -> None:
+                    time.sleep(6)
+                    th = state.get("thread")
+                    if state["stop"] and not state["stopped_reported"] and th is not None and th.is_alive():
+                        uiq.put(("stopped", "force"))
+                threading.Thread(target=watchdog, daemon=True).start()
+
+    def copy() -> None:
+        if state["url"]:
+            root.clipboard_clear()
+            root.clipboard_append(state["url"])
+            status_var.set("Link copied")
+
+    upload_btn.configure(command=start)
+    stop_btn.configure(command=do_stop)
+    copy_btn.configure(command=copy)
+
+
+def build_mega(parent) -> None:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = parent.winfo_toplevel()
+    path_file = (APP_DIR / ".mega_path.txt")
+    saved = path_file.read_text(encoding="utf-8").strip() if path_file.exists() else ""
+    url_var = tk.StringVar(value="https://mega.nz/folder/")
+    path_var = tk.StringVar(value=saved)
+    status_var = tk.StringVar(value="Paste a public mega.nz link. No account.")
+    speed_var = tk.StringVar(value="Speed: idle")
+    state = {"cancel": None, "thread": None, "progress": None, "files": []}
+    uiq: queue.Queue = queue.Queue()
+
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(1, weight=1)
+
+    ttk.Label(frm, text="Link").grid(row=0, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=url_var).grid(row=0, column=1, columnspan=2, sticky="ew", pady=4)
+    ttk.Label(frm, text="Save to").grid(row=1, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=path_var).grid(row=1, column=1, sticky="ew", pady=4)
+
+    def choose() -> None:
+        start = path_var.get().strip() or str(Path.home())
+        chosen = filedialog.askdirectory(
+            title="Folder for mega.nz downloads",
+            initialdir=start if Path(start).is_dir() else str(Path.home()),
+            parent=root,
+        )
+        if chosen:
+            path_var.set(chosen)
+            path_file.write_text(chosen, encoding="utf-8")
+
+    ttk.Button(frm, text="Choose folder", command=choose).grid(row=1, column=2, padx=(8, 0), sticky="ew")
+
+    log = tk.Text(frm, height=14, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+                  font=("Consolas", 10), relief="flat", wrap="word")
+    log.grid(row=2, column=0, columnspan=3, sticky="nsew", pady=8)
+    frm.rowconfigure(2, weight=1)
+    bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    bar.grid(row=3, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=4, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, textvariable=status_var).grid(row=5, column=0, columnspan=3, sticky="w")
+
+    def write(text: str) -> None:
+        log.insert("end", text + "\n")
+        log.see("end")
+
+    def pump() -> None:
+        try:
+            while True:
+                kind, payload = uiq.get_nowait()
+                if kind == "write":
+                    write(payload)
+                elif kind == "status":
+                    status_var.set(payload)
+                elif kind == "error":
+                    write(payload)
+                    status_var.set("Failed")
+                    messagebox.showerror("mega.nz", payload[-800:])
+        except queue.Empty:
+            pass
+        root.after(200, pump)
+
+    root.after(200, pump)
+
+    def run_list() -> None:
+        url = url_var.get().strip()
+        if "#" not in url:
+            messagebox.showinfo("Link", "Paste the full link, including the #key.")
+            return
+        status_var.set("Listing...")
+        log.delete("1.0", "end")
+
+        def work() -> None:
+            try:
+                _node, files = mega_public_files(url)
+                total = sum(f["size"] for f in files)
+                add_link(url, "download", "mega", expiry_days=90, note="first seen", size=total)
+                state["files"] = files
+                total = sum(f["size"] for f in files)
+                uiq.put(("write", f"{len(files)} files, {_fmt(total)}"))
+                for f in files[:200]:
+                    uiq.put(("write", f"{f['rel']}  {_fmt(f['size'])}"))
+                if len(files) > 200:
+                    uiq.put(("write", f"... {len(files) - 200} more"))
+                uiq.put(("status", "Listed. Choose a folder, then Download."))
+            except Exception as exc:  # noqa: BLE001
+                uiq.put(("error", str(exc)))
+
+        mk_thread(work).start()
+
+    def run_download() -> None:
+        folder = path_var.get().strip()
+        if not folder:
+            messagebox.showinfo("Folder", "Choose a folder first.")
+            choose()
+            return
+        url = url_var.get().strip()
+        out = Path(folder)
+        out.mkdir(parents=True, exist_ok=True)
+        path_file.write_text(str(out), encoding="utf-8")
+        cancel = threading.Event()
+        state["cancel"] = cancel
+        set_tab_status("Mega", "busy")
+        log.delete("1.0", "end")
+
+        def work() -> None:
+            try:
+                _node, files = mega_public_files(url)
+                total = sum(f["size"] for f in files)
+                add_link(url, "download", "mega", expiry_days=90, note="downloaded", size=total, downloaded=True)
+                jobs = [(f, out / f["rel"]) for f in files]
+                total = sum(f["size"] for f, _d in jobs)
+                uiq.put(("write", f"{len(jobs)} files, {_fmt(total)}"))
+                progress = Progress(total)
+                state["progress"] = progress
+                failed = []
+
+                def job(pair) -> None:
+                    item, dest = pair
+                    if cancel.is_set():
+                        return
+                    try:
+                        status = download_one("", item, dest, 1, 1024 * 1024, progress, cancel)
+                        session_note(status == "ok", item.get("size", 0) if status == "ok" else 0)
+                        uiq.put(("write", f"[{status}] {dest.name}"))
+                    except Cancelled:
+                        return
+                    except Exception as exc:  # noqa: BLE001
+                        failed.append(str(exc))
+                        uiq.put(("write", f"[fail] {item['name']}: {exc}"))
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    list(pool.map(job, jobs))
+                set_tab_status("Mega", "idle" if cancel.is_set() else ("fail" if failed else "ok"))
+                if not cancel.is_set():
+                    toast("Mega download complete" if not failed else f"Mega done with {len(failed)} failure(s)", "fail" if failed else "ok")
+                uiq.put(("status", "Stopped." if cancel.is_set() else progress.line("done")))
+                if failed:
+                    uiq.put(("write", f"{len(failed)} failed"))
+            except Exception as exc:  # noqa: BLE001
+                set_tab_status("Mega", "fail")
+                uiq.put(("error", str(exc)))
+
+        state["thread"] = mk_thread(work)
+        state["thread"].start()
+
+        def tick() -> None:
+            progress = state.get("progress")
+            if progress is not None:
+                pct, avg, current = progress.sample()
+                bar["value"] = pct
+                rate = current or avg
+                left = max(0, progress.total - progress.done)
+                eta = _fmt_eta(left / rate) if rate > 1 else "--"
+                speed_var.set(f"Speed: {_fmt(current)}/s    average {_fmt(avg)}/s    ETA {eta}")
+                status_var.set(progress.line())
+                set_mini(status_var.get(), pct)
+            if state["thread"] is not None and state["thread"].is_alive():
+                root.after(500, tick)
+
+        root.after(500, tick)
+
+    def stop() -> None:
+        if state["cancel"] is not None:
+            state["cancel"].set()
+            status_var.set("Stopping...")
+
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+    ttk.Button(buttons, text="List files", command=run_list).pack(side="left")
+    ttk.Button(buttons, text="Download", command=run_download).pack(side="left", padx=8)
+    ttk.Button(buttons, text="Stop", command=stop).pack(side="left")
+    ttk.Button(buttons, text="Open folder", command=lambda: open_path(path_var.get().strip())).pack(side="right")
+    write("Public links only. No account. The link must include the #key.")
+
+
+def build_archive(parent) -> None:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = parent.winfo_toplevel()
+    path_file = (APP_DIR / ".archive_path.txt")
+    saved = path_file.read_text(encoding="utf-8").strip() if path_file.exists() else ""
+    url_var = tk.StringVar(value="https://archive.org/details/")
+    path_var = tk.StringVar(value=saved)
+    only_var = tk.StringVar()
+    status_var = tk.StringVar(value="Paste an archive.org item link. No account.")
+    speed_var = tk.StringVar(value="Speed: idle")
+    state = {"cancel": None, "thread": None, "progress": None, "files": [], "picked": None}
+    uiq: queue.Queue = queue.Queue()
+
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(1, weight=1)
+
+    ttk.Label(frm, text="Link").grid(row=0, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=url_var).grid(row=0, column=1, columnspan=2, sticky="ew", pady=4)
+    ttk.Label(frm, text="Save to").grid(row=1, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=path_var).grid(row=1, column=1, sticky="ew", pady=4)
+
+    def choose() -> None:
+        start = path_var.get().strip() or str(Path.home())
+        chosen = filedialog.askdirectory(
+            title="Folder for archive.org downloads",
+            initialdir=start if Path(start).is_dir() else str(Path.home()),
+            parent=root,
+        )
+        if chosen:
+            path_var.set(chosen)
+            path_file.write_text(chosen, encoding="utf-8")
+
+    ttk.Button(frm, text="Choose folder", command=choose).grid(row=1, column=2, padx=(8, 0), sticky="ew")
+    ttk.Label(frm, text="Only (optional)").grid(row=2, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=only_var).grid(row=2, column=1, columnspan=2, sticky="ew", pady=4)
+
+    log = tk.Text(frm, height=12, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+                  font=("Consolas", 10), relief="flat", wrap="word")
+    log.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=8)
+    frm.rowconfigure(3, weight=1)
+    bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    bar.grid(row=4, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=5, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, textvariable=status_var).grid(row=6, column=0, columnspan=3, sticky="w")
+
+    def write(text: str) -> None:
+        log.insert("end", text + "\n")
+        log.see("end")
+
+    def pump() -> None:
+        try:
+            while True:
+                kind, payload = uiq.get_nowait()
+                if kind == "write":
+                    write(payload)
+                elif kind == "status":
+                    status_var.set(payload)
+                elif kind == "error":
+                    write(payload)
+                    status_var.set("Failed")
+                    messagebox.showerror("archive.org", payload[-800:])
+        except queue.Empty:
+            pass
+        root.after(200, pump)
+
+    root.after(200, pump)
+
+    def item_id(url: str) -> str:
+        text = url.strip().rstrip("/")
+        for mark in ("/details/", "/download/"):
+            if mark in text:
+                text = text.split(mark, 1)[1]
+                break
+        text = text.split("?", 1)[0].split("#", 1)[0].split("/", 1)[0]
+        if not text or text in ("archive.org", "www.archive.org"):
+            raise ValueError("paste an archive.org/details/ or /download/ link")
+        return text
+
+    def list_item(ident: str) -> tuple[str, list[dict]]:
+        req = urllib.request.Request(
+            f"https://archive.org/metadata/{ident}",
+            headers={"User-Agent": UA, "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            data = json.loads(resp.read().decode())
+        meta = data.get("metadata") or {}
+        title = meta.get("title") or ident
+        if isinstance(title, list):
+            title = title[0]
+        files = []
+        for f in data.get("files") or []:
+            name = f.get("name") or ""
+            if not name or name.startswith("_") or "/" in name.replace("\\", "/").split("/", 1)[0] and name.endswith((".xml", ".sqlite", ".torrent")):
+                continue
+            size = int(f.get("size") or 0)
+            files.append({
+                "name": name,
+                "size": size,
+                "format": f.get("format") or "",
+                "url": f"https://archive.org/download/{ident}/{urllib.parse.quote(name)}",
+            })
+        files.sort(key=lambda x: x["name"].lower())
+        return str(title), files
+
+    def run_list() -> None:
+        try:
+            ident = item_id(url_var.get())
+        except ValueError as exc:
+            messagebox.showinfo("Link", str(exc))
+            return
+        status_var.set("Listing...")
+        log.delete("1.0", "end")
+
+        def work() -> None:
+            try:
+                title, files = list_item(ident)
+                total = sum(f["size"] for f in files)
+                add_link(url_var.get().strip(), "download", "archive.org", title=title, expiry_days=0, note="archive item", size=total)
+                state["files"] = files
+                total = sum(f["size"] for f in files)
+                uiq.put(("write", f"{title}"))
+                uiq.put(("write", f"{len(files)} files, {_fmt(total)}"))
+                for f in files[:300]:
+                    uiq.put(("write", f"{f['name']}  {_fmt(f['size'])}  {f['format']}"))
+                if len(files) > 300:
+                    uiq.put(("write", f"... {len(files) - 300} more"))
+                uiq.put(("status", "Listed. Untick files you do not want, then Download."))
+            except Exception as exc:  # noqa: BLE001
+                uiq.put(("error", str(exc)))
+
+        mk_thread(work).start()
+
+    def pick_files() -> None:
+        files = state.get("files") or []
+        if not files:
+            messagebox.showinfo("Files", "List files first.")
+            return
+        win = tk.Toplevel(root)
+        win.title("Pick files")
+        win.geometry("760x520")
+        win.configure(bg=T("bg"))
+        box = ttk.Frame(win, padding=10)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text="Untick anything you do not want.").pack(anchor="w")
+        cv = tk.Canvas(box, bg=T("bg"), highlightthickness=0)
+        sb = ttk.Scrollbar(box, orient="vertical", command=cv.yview)
+        inner = ttk.Frame(cv)
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.create_window((0, 0), window=inner, anchor="nw")
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True, pady=8)
+        sb.pack(side="right", fill="y", pady=8)
+
+        chosen = state.get("picked")
+        if chosen is None:
+            chosen = {f["name"] for f in files}
+        vars_by_name: dict[str, tk.BooleanVar] = {}
+        for i, f in enumerate(files):
+            var = tk.BooleanVar(value=f["name"] in chosen)
+            vars_by_name[f["name"]] = var
+            ttk.Checkbutton(inner, variable=var).grid(row=i, column=0, sticky="w")
+            ttk.Label(inner, text=f"{f['name']}   {_fmt(f['size'])}   {f['format']}").grid(row=i, column=1, sticky="w")
+
+        def all_on() -> None:
+            for var in vars_by_name.values():
+                var.set(True)
+
+        def all_off() -> None:
+            for var in vars_by_name.values():
+                var.set(False)
+
+        def save() -> None:
+            selected = {name for name, var in vars_by_name.items() if var.get()}
+            state["picked"] = None if len(selected) == len(files) else selected
+            label = "all files" if state["picked"] is None else f"{len(selected)} files"
+            pick_btn.configure(text=f"Pick files ({label})")
+            win.destroy()
+
+        btns = ttk.Frame(box)
+        btns.pack(anchor="w", pady=(8, 0))
+        ttk.Button(btns, text="All", command=all_on).pack(side="left")
+        ttk.Button(btns, text="None", command=all_off).pack(side="left", padx=6)
+        ttk.Button(btns, text="Use these", command=save).pack(side="left", padx=6)
+
+    def run_download() -> None:
+        folder = path_var.get().strip()
+        if not folder:
+            messagebox.showinfo("Folder", "Choose a folder first.")
+            choose()
+            return
+        try:
+            ident = item_id(url_var.get())
+        except ValueError as exc:
+            messagebox.showinfo("Link", str(exc))
+            return
+        only = only_var.get().strip().lower()
+        out = Path(folder) / ident
+        out.mkdir(parents=True, exist_ok=True)
+        path_file.write_text(folder, encoding="utf-8")
+        cancel = threading.Event()
+        state["cancel"] = cancel
+        set_tab_status("Archive.org", "busy")
+        log.delete("1.0", "end")
+
+        def work() -> None:
+            try:
+                title, files = list_item(ident)
+                total = sum(f["size"] for f in files)
+                add_link(url_var.get().strip(), "download", "archive.org", title=title, expiry_days=0, note="downloaded", size=total, downloaded=True)
+                if only:
+                    files = [f for f in files if only in f["name"].lower() or only in f["format"].lower()]
+                picked = state.get("picked")
+                if picked is not None:
+                    files = [f for f in files if f["name"] in picked]
+                jobs = [(f, out / f["name"]) for f in files]
+                total = sum(f["size"] for f, _d in jobs)
+                uiq.put(("write", f"{title}: {len(jobs)} files, {_fmt(total)}"))
+                progress = Progress(total)
+                state["progress"] = progress
+                failed = []
+
+                def job(pair) -> None:
+                    item, dest = pair
+                    if cancel.is_set():
+                        return
+                    try:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        if dest.exists() and item["size"] and dest.stat().st_size == item["size"]:
+                            progress.add(item["size"])
+                            uiq.put(("write", f"[skip] {item['name']}"))
+                            return
+                        part = dest.with_suffix(dest.suffix + ".part")
+                        req = urllib.request.Request(item["url"], headers={"User-Agent": UA})
+                        with urllib.request.urlopen(req, timeout=120) as resp:
+                            with open(part, "wb") as fh:
+                                while True:
+                                    if cancel.is_set():
+                                        return
+                                    chunk = resp.read(1024 * 1024)
+                                    if not chunk:
+                                        break
+                                    fh.write(chunk)
+                                    progress.add(len(chunk))
+                        os.replace(part, dest)
+                        uiq.put(("write", f"[ok] {item['name']}"))
+                    except Exception as exc:  # noqa: BLE001
+                        failed.append(f"{item['name']}: {exc}")
+                        uiq.put(("write", f"[fail] {item['name']}: {exc}"))
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futs = [pool.submit(job, pair) for pair in jobs]
+                    for fut in as_completed(futs):
+                        if cancel.is_set():
+                            break
+                        fut.result()
+                set_tab_status("Archive.org", "idle" if cancel.is_set() else ("fail" if failed else "ok"))
+                if not cancel.is_set():
+                    toast("Archive.org download complete" if not failed else f"Archive.org done with {len(failed)} failure(s)", "fail" if failed else "ok")
+                uiq.put(("status", "Stopped" if cancel.is_set() else f"Done. {out}"))
+                if failed:
+                    uiq.put(("write", f"{len(failed)} failed"))
+            except Exception as exc:  # noqa: BLE001
+                set_tab_status("Archive.org", "fail")
+                uiq.put(("error", str(exc)))
+
+        state["thread"] = mk_thread(work)
+        state["thread"].start()
+
+        def tick() -> None:
+            progress = state.get("progress")
+            if progress is not None:
+                pct, avg, current = progress.sample()
+                bar["value"] = pct
+                rate = current or avg
+                left = max(0, progress.total - progress.done)
+                eta = _fmt_eta(left / rate) if rate > 1 else "--"
+                speed_var.set(f"Speed: {_fmt(current)}/s    average {_fmt(avg)}/s    ETA {eta}")
+            if state["thread"] is not None and state["thread"].is_alive():
+                root.after(500, tick)
+
+        root.after(500, tick)
+
+    def stop() -> None:
+        if state["cancel"] is not None:
+            state["cancel"].set()
+            status_var.set("Stopping...")
+            write("Stopping...")
+
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+    ttk.Button(buttons, text="List files", command=run_list).pack(side="left")
+    pick_btn = ttk.Button(buttons, text="Pick files (all)", command=pick_files)
+    pick_btn.pack(side="left", padx=8)
+    ttk.Button(buttons, text="Download", command=run_download).pack(side="left")
+    ttk.Button(buttons, text="Stop", command=stop).pack(side="left", padx=8)
+    ttk.Button(buttons, text="Open folder", command=lambda: open_path(path_var.get().strip())).pack(side="right")
+    write("Public items only. No account. Paste a details or download link. List, then Pick files to untick what you do not want.")
+
+
+# --- Gofile tab (batch downloads) ---------------------------------------------
+# GoFile's store servers only serve raw bytes when the request carries the
+# accountToken cookie. Without it the old "link" from /contents answers with an
+# HTML download page (it redirects to gofile.io/d/<id>). Verified live 2026-12.
+# The tab keeps its own helpers so nothing in the existing code changes.
+
+GF_TAB_TOKEN_FILE = (APP_DIR / ".gofile_token.txt")
+
+
+def gf_tab_headers(token: str) -> dict:
+    return {
+        "User-Agent": GF_UA,
+        "Accept": "*/*",
+        "Cookie": "accountToken=" + token,
+        "Referer": "https://gofile.io/",
+    }
+
+
+def gf_tab_refresh_token() -> str:
+    """Drop the cached guest token and create a fresh one."""
+    try:
+        GF_TAB_TOKEN_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return gf_guest_token()
+
+
+def gf_tab_list(token: str, cid: str, password: str = "") -> tuple[str, list[dict]]:
+    """List a share. Handles folder shares and single-file shares."""
+    root = gf_fetch(token, cid, password)
+    status = root.get("passwordStatus") or "passwordOk"
+    if status == "passwordRequired":
+        raise ValueError("this share is password-protected - type the password in the Password field")
+    if status != "passwordOk":
+        raise ValueError(f"gofile says: {status}")
+    if (root.get("type") or "folder") != "folder":
+        link = root.get("link") or ""
+        if not link:
+            raise ValueError("gofile returned no download link for this file")
+        name = gf_safe(root.get("name") or cid)
+        return gf_safe(cid), [{
+            "name": name,
+            "rel": Path(name),
+            "size": int(root.get("size") or 0),
+            "link": link,
+        }]
+    return gf_list_files(token, cid, password)
+
+
+def gf_tab_download_one(item: dict, dest: Path, token: str, progress, cancel, retries: int = 3) -> str:
+    """Download one gofile file. Cookie-authenticated, HTML-guarded, resumable."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    size = int(item.get("size") or 0)
+    if dest.exists() and size and dest.stat().st_size == size:
+        progress.add(size, real=False)
+        return "skip"
+    part = dest.with_name(dest.name + ".part")
+    counted = 0
+    last: Exception | None = None
+    for attempt in range(max(1, retries)):
+        if cancel.is_set():
+            raise Cancelled()
+        try:
+            have = part.stat().st_size if part.exists() else 0
+            if size and have > size:
+                have = 0
+            headers = gf_tab_headers(token)
+            if have:
+                headers["Range"] = f"bytes={have}-"
+            req = urllib.request.Request(item["link"], headers=headers)
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if "text/html" in ctype:
+                    raise OSError("gofile returned a web page instead of the file - link may be dead, private, or blocked")
+                resume = bool(have) and getattr(resp, "status", 200) == 206
+                if resume and counted < have:
+                    progress.add(have - counted, real=False)
+                    counted = have
+                with open(part, "ab" if resume else "wb") as fh:
+                    while True:
+                        if cancel.is_set():
+                            raise Cancelled()
+                        chunk = resp.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        progress.add(len(chunk))
+                got = part.stat().st_size
+                if size and got != size:
+                    raise OSError(f"short file {got} != {size}")
+            os.replace(part, dest)
+            return "ok"
+        except Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            try:
+                counted = part.stat().st_size if part.exists() else 0
+            except OSError:
+                counted = 0
+            if attempt + 1 < max(1, retries):
+                time.sleep(min(15, 2 ** attempt))
+    raise last if last is not None else OSError("download failed")
+
+
+def build_gofile(parent) -> None:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = parent.winfo_toplevel()
+    path_file = (APP_DIR / ".gofile_path.txt")
+    saved = path_file.read_text(encoding="utf-8").strip() if path_file.exists() else ""
+    path_var = tk.StringVar(value=saved)
+    pass_var = tk.StringVar()
+    files_var = tk.IntVar(value=3)
+    status_var = tk.StringVar(value="Paste one or more gofile.io/d/ links, one per line.")
+    speed_var = tk.StringVar(value="Speed: idle")
+    state = {"cancel": None, "thread": None, "progress": None}
+    uiq: queue.Queue = queue.Queue()
+
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(1, weight=1)
+
+    ttk.Label(frm, text="Links (one per line)").grid(row=0, column=0, sticky="nw", pady=4)
+    links_wrap = ttk.Frame(frm)
+    links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
+    links_wrap.columnconfigure(0, weight=1)
+    box = tk.Text(
+        links_wrap, height=5, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
+        font=("Consolas", 10), relief="flat", wrap="none",
+        highlightthickness=1, highlightbackground=T("hilite"),
+    )
+    box.grid(row=0, column=0, sticky="nsew")
+    box_sb = ttk.Scrollbar(links_wrap, orient="vertical", command=box.yview)
+    box.configure(yscrollcommand=box_sb.set)
+    box_sb.grid(row=0, column=1, sticky="ns")
+
+    ttk.Label(frm, text="Password (optional)").grid(row=1, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=pass_var, show="*").grid(row=1, column=1, sticky="ew", pady=4)
+
+    def load_list() -> None:
+        name = filedialog.askopenfilename(
+            parent=root, title="Pick a .txt file with one link per line",
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+        )
+        if not name:
+            return
+        try:
+            text = Path(name).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            messagebox.showerror("Load list", f"Could not read {name}: {exc}")
+            return
+        box.delete("1.0", "end")
+        box.insert("1.0", text.strip() + ("\n" if text.strip() else ""))
+        n = len([ln for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")])
+        status_var.set(f"Loaded {n} links from {Path(name).name}")
+
+    ttk.Button(frm, text="Load list...", command=load_list).grid(row=1, column=2, padx=(8, 0), pady=4)
+
+    ttk.Label(frm, text="Save to").grid(row=2, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=path_var).grid(row=2, column=1, sticky="ew", pady=4)
+
+    def choose() -> None:
+        start = path_var.get().strip() or str(Path.home())
+        chosen = filedialog.askdirectory(
+            title="Folder for Gofile downloads",
+            initialdir=start if Path(start).is_dir() else str(Path.home()),
+            parent=root,
+        )
+        if chosen:
+            path_var.set(chosen)
+            try:
+                path_file.write_text(chosen, encoding="utf-8")
+            except OSError:
+                pass
+
+    ttk.Button(frm, text="Choose folder", command=choose).grid(row=2, column=2, padx=(8, 0), pady=4)
+
+    opt = ttk.Frame(frm)
+    opt.grid(row=3, column=0, columnspan=3, sticky="w", pady=6)
+    ttk.Label(opt, text="Files at once").pack(side="left")
+    ttk.Spinbox(opt, from_=1, to=16, textvariable=files_var, width=4).pack(side="left", padx=(6, 16))
+    ttk.Label(opt, text="Every link lands in its own subfolder. Guest account, no login.").pack(side="left")
+
+    log = tk.Text(frm, height=10, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+                  font=("Consolas", 10), relief="flat", wrap="word")
+    log.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=8)
+    frm.rowconfigure(4, weight=1)
+    bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    bar.grid(row=5, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=6, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
+
+    def write(text: str) -> None:
+        log.insert("end", text + "\n")
+        log.see("end")
+
+    def set_busy(busy: bool) -> None:
+        list_btn.configure(state="disabled" if busy else "normal")
+        dl_btn.configure(state="disabled" if busy else "normal")
+        stop_btn.configure(state="normal" if busy else "disabled")
+
+    def get_links() -> list[str]:
+        out: list[str] = []
+        for line in box.get("1.0", "end").splitlines():
+            u = line.strip()
+            if u and not u.startswith("#") and u not in out:
+                out.append(u)
+        return out
+
+    def list_one(url: str, password: str):
+        cid = gf_content_id(url)
+        token = gf_guest_token()
+        pws = ["", password] if password else [""]
+        last = None
+        for pw in pws:
+            try:
+                return gf_tab_list(token, cid, pw)
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                low = str(exc).lower()
+                if any(k in low for k in ("notpremium", "unauthor", "401", "token", "auth")):
+                    try:
+                        token = gf_tab_refresh_token()
+                    except Exception:  # noqa: BLE001
+                        pass
+        raise last
+
+    def pump() -> None:
+        try:
+            while True:
+                kind, payload = uiq.get_nowait()
+                if kind == "write":
+                    write(payload)
+                elif kind == "status":
+                    status_var.set(payload)
+                elif kind == "finish":
+                    done_line, failed_n, stopped = payload
+                    bar["value"] = 0 if stopped else 100
+                    status_var.set(done_line)
+                    if failed_n:
+                        write(f"{failed_n} failed (logged to gofile_errors.log next to this script).")
+                    elif not stopped:
+                        write("Done.")
+                    set_busy(False)
+                elif kind == "error":
+                    write(f"error: {payload}")
+                    set_busy(False)
+                    messagebox.showerror("Gofile", str(payload))
+        except queue.Empty:
+            pass
+        root.after(200, pump)
+
+    root.after(200, pump)
+
+    def run(download_after: bool) -> None:
+        urls = get_links()
+        if not urls:
+            messagebox.showinfo("Links", "Paste at least one gofile.io/d/ link, one per line.")
+            return
+        folder = path_var.get().strip()
+        if download_after and not folder:
+            choose()
+            folder = path_var.get().strip()
+            if not folder:
+                return
+        password = pass_var.get().strip()
+        try:
+            nfiles = max(1, int(files_var.get()))
+        except (tk.TclError, ValueError):
+            nfiles = 3
+        set_busy(True)
+        set_tab_status("Gofile", "busy")
+        log.delete("1.0", "end")
+        status_var.set(f"Listing {len(urls)} links...")
+        cancel = threading.Event()
+        state["cancel"] = cancel
+        state["progress"] = None
+        speed_var.set("Speed: idle")
+        bar["value"] = 0
+
+        def work() -> None:
+            bad: list[tuple[str, str, str]] = []
+            lock = threading.Lock()
+            try:
+                listings = []
+                for i, u in enumerate(urls, 1):
+                    if cancel.is_set():
+                        break
+                    uiq.put(("status", f"Listing {i}/{len(urls)}..."))
+                    try:
+                        title, files = list_one(u, password)
+                    except Exception as exc:  # noqa: BLE001
+                        with lock:
+                            bad.append((u, "-", str(exc)))
+                        uiq.put(("write", f"[fail] {u}: {exc}"))
+                        continue
+                    listings.append((u, title, files))
+                    add_link(u, "download", "gofile", title=title, expiry_days=0, note="gofile tab", downloaded=download_after)
+                    uiq.put(("write", f"[ok] {title}  ({len(files)} files, {_fmt(sum(f['size'] for f in files))})"))
+
+                if download_after:
+                    out = Path(folder)
+                    out.mkdir(parents=True, exist_ok=True)
+                    try:
+                        path_file.write_text(str(out), encoding="utf-8")
+                    except OSError:
+                        pass
+                    used: dict[str, str] = {}
+                    jobs = []
+                    for u, title, files in listings:
+                        base = title
+                        n = 1
+                        while base in used and used[base] != u:
+                            base = f"{title}_{n}"
+                            n += 1
+                        used[base] = u
+                        for it in files:
+                            jobs.append((it, out / base / it["rel"], u))
+                    total = sum(int(it.get("size") or 0) for it, _d, _u in jobs)
+                    uiq.put(("write", f"Downloading {len(jobs)} files, {_fmt(total)}"))
+                    progress = Progress(total)
+                    state["progress"] = progress
+                    token = gf_guest_token()
+
+                    def job(trip) -> None:
+                        it, dest, u = trip
+                        if cancel.is_set():
+                            return
+                        try:
+                            st = gf_tab_download_one(it, dest, token, progress, cancel)
+                            session_note(st == "ok", it.get("size", 0) if st == "ok" else 0)
+                            uiq.put(("write", f"[{st}] {dest}"))
+                        except Cancelled:
+                            return
+                        except Exception as exc:  # noqa: BLE001
+                            with lock:
+                                bad.append((u, str(dest), str(exc)))
+                            uiq.put(("write", f"[fail] {dest}: {exc}"))
+
+                    with ThreadPoolExecutor(max_workers=nfiles) as pool:
+                        futs = [pool.submit(job, t) for t in jobs]
+                        for f in as_completed(futs):
+                            if cancel.is_set():
+                                break
+                            f.result()
+                    stopped = cancel.is_set()
+                    uiq.put(("finish", ("Stopped. Run again to resume." if stopped else progress.line("done"), len(bad), stopped)))
+                else:
+                    uiq.put(("finish", (f"Listed {len(listings)} of {len(urls)} links.", len(bad), cancel.is_set())))
+                if download_after:
+                    set_tab_status("Gofile", "fail" if bad else "ok")
+                    toast("Gofile downloads complete" if not bad else f"Gofile done with {len(bad)} failure(s)", "fail" if bad else "ok")
+                else:
+                    set_tab_status("Gofile", "idle")
+                if bad:
+                    try:
+                        with (APP_DIR / "gofile_errors.log").open("a", encoding="utf-8") as fh:
+                            fh.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+                            for u, name, err in bad:
+                                fh.write(f"{u}\t{name}\t{err}\n")
+                    except OSError:
+                        pass
+            except Exception as exc:  # noqa: BLE001
+                import traceback
+                set_tab_status("Gofile", "fail")
+                try:
+                    (APP_DIR / "gofile_errors.log").write_text(traceback.format_exc(), encoding="utf-8")
+                except OSError:
+                    pass
+                uiq.put(("error", str(exc)))
+
+        state["thread"] = mk_thread(work)
+        state["thread"].start()
+
+        def tick() -> None:
+            progress = state.get("progress")
+            if progress is not None:
+                pct, avg, current = progress.sample()
+                bar["value"] = pct
+                rate = current or avg
+                left = max(0, progress.total - progress.done)
+                eta = _fmt_eta(left / rate) if rate > 1 else "--"
+                speed_var.set(f"Speed: {_fmt(current)}/s    average {_fmt(avg)}/s    ETA {eta}")
+                status_var.set(progress.line())
+                set_mini(status_var.get(), pct)
+            if state["thread"] is not None and state["thread"].is_alive():
+                root.after(500, tick)
+
+        root.after(500, tick)
+
+    def stop() -> None:
+        if state["cancel"] is not None:
+            state["cancel"].set()
+            status_var.set("Stopping after the current chunk...")
+            write("Stopping...")
+
+    def open_folder() -> None:
+        folder = path_var.get().strip()
+        if folder and Path(folder).is_dir():
+            open_path(folder)
+
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+    list_btn = ttk.Button(buttons, text="List files", command=lambda: run(False))
+    list_btn.pack(side="left")
+    dl_btn = ttk.Button(buttons, text="Download all", command=lambda: run(True))
+    dl_btn.pack(side="left", padx=8)
+    stop_btn = ttk.Button(buttons, text="Stop", command=stop, state="disabled")
+    stop_btn.pack(side="left")
+    ttk.Button(buttons, text="Open folder", command=open_folder).pack(side="right")
+    write("Paste gofile.io/d/ links, one per line (# lines are ignored). Download all = batch over every link.")
+
+
+def tools_dir() -> Path:
+    d = (APP_DIR / "tools")
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def find_ytdlp() -> str | None:
+    exe = "yt-dlp.exe" if os.name == "nt" else "yt-dlp"
+    local = tools_dir() / exe
+    if local.exists():
+        return str(local)
+    import shutil
+    return shutil.which("yt-dlp") or shutil.which("yt-dlp.exe")
+
+
+def find_ffmpeg() -> str | None:
+    exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    local = tools_dir() / exe
+    if local.exists():
+        return str(local)
+    import shutil
+    found = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
+    if found:
+        return found
+    if os.name == "nt":
+        candidates = [
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "ffmpeg" / "bin" / "ffmpeg.exe",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "ffmpeg" / "bin" / "ffmpeg.exe",
+            Path(r"C:\ffmpeg\bin\ffmpeg.exe"),
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe",
+            Path(os.environ.get("USERPROFILE", "")) / "scoop" / "shims" / "ffmpeg.exe",
+            Path(r"C:\ProgramData\chocolatey\bin\ffmpeg.exe"),
+        ]
+        # winget packages folder
+        winget = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
+        if winget.is_dir():
+            for p in winget.rglob("ffmpeg.exe"):
+                candidates.append(p)
+                break
+        for c in candidates:
+            if c and c.exists():
+                return str(c)
+    return None
+
+
+def _dl(url: str, dest: Path, log) -> None:
+    """Download url to dest. Tries the default TLS context, then certifi,
+    then (broken/missing CA stores only) an unverified context, then
+    curl.exe / PowerShell. One of these works on Windows."""
+    import shutil as _sh
+
+    def _urlopen(ctx):
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, context=ctx, timeout=120) as r, open(dest, "wb") as fh:
+            _sh.copyfileobj(r, fh)
+
+    # 1) default context; on TLS failure, log and continue to alternatives
+    try:
+        _urlopen(None)
+        return
+    except Exception as exc:  # noqa: BLE001
+        if "SSL" not in str(exc).upper() and "CERTIFICATE" not in str(exc).upper():
+            raise
+        log("  TLS certificate problem, trying alternatives...")
+
+    # 2) certifi's CA bundle (bundled with the frozen exe)
+    try:
+        import certifi
+        import ssl
+        _urlopen(ssl.create_default_context(cafile=certifi.where()))
+        return
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 3) last resort: skip verification (downloads come from github.com;
+    #    only used when the machine has no/broken CA store)
+    try:
+        import ssl
+        _urlopen(ssl._create_unverified_context())  # noqa: SLF001
+        log("  note: downloaded without certificate verification")
+        return
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 4) hand it to curl.exe (ships with Windows 10+) or PowerShell
+    curl = _sh.which("curl.exe")
+    if curl:
+        import subprocess
+        if subprocess.run([curl, "-L", "--fail", "-o", str(dest), url]).returncode == 0:
+            log("  downloaded with curl.exe")
+            return
+    ps = _sh.which("powershell.exe")
+    if ps:
+        import subprocess
+        cmd = [ps, "-NoProfile", "-Command",
+               f"$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '{url}' -OutFile '{dest}'"]
+        if subprocess.run(cmd).returncode == 0 and dest.exists():
+            log("  downloaded with PowerShell")
+            return
+    raise OSError(f"could not download {url} (TLS and curl/PowerShell all failed)")
+
+
+def install_ytdlp_ffmpeg(log_fn=None) -> tuple[bool, str]:
+    """Download yt-dlp and ffmpeg into tools/ next to this script. Windows only for the binaries."""
+    def log(msg: str) -> None:
+        if log_fn:
+            log_fn(msg)
+
+    d = tools_dir()
+    if os.name != "nt":
+        log("On Linux/Mac install with: sudo apt install ffmpeg  and  pip install -U yt-dlp")
+        return False, "Use system package manager on this OS"
+
+    try:
+        log("Downloading yt-dlp.exe...")
+        _dl("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+            d / "yt-dlp.exe", log)
+        log("yt-dlp.exe ready")
+
+        log("Downloading ffmpeg (this can take a minute)...")
+        zip_path = d / "ffmpeg.zip"
+        _dl("https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+            zip_path, log)
+        import zipfile
+        with zipfile.ZipFile(zip_path) as zf:
+            for name in zf.namelist():
+                if name.endswith("/bin/ffmpeg.exe") or name.endswith("/bin/ffprobe.exe"):
+                    data = zf.read(name)
+                    (d / Path(name).name).write_bytes(data)
+                    log(f"  {Path(name).name}")
+        zip_path.unlink(missing_ok=True)
+        log("ffmpeg ready in tools/")
+        return True, str(d)
+    except Exception as exc:  # noqa: BLE001
+        log(f"Install failed: {exc}")
+        return False, str(exc)
+
+
+def ytdlp_is_playlist(url: str) -> bool:
+    u = (url or "").lower()
+    return ("list=" in u or "/playlist" in u or "@" in u
+            or "/channel/" in u or "/c/" in u or "/user/" in u
+            or "/branches" in u)
+
+
+def ytdlp_list_titles(ytdlp: str, url: str) -> list[str]:
+    """Titles of every entry in a playlist/channel, or [] for a single video."""
+    import subprocess
+
+    cmd = [ytdlp, "--flat-playlist", "--print", "%(title)s", url]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except Exception:  # noqa: BLE001
+        return []
+    if proc.returncode != 0:
+        return []
+    return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+
+
+def ytdlp_download(ytdlp: str, ffmpeg: str | None, out: Path, fmt: str, subs: bool, template: str, url: str) -> list[str]:
+    """Build and return the yt-dlp command for one download."""
+    cmd = [ytdlp, "--newline", "--no-mtime", "-o", str(out / f"{template}.%(ext)s")]
+    if ffmpeg:
+        cmd += ["--ffmpeg-location", str(Path(ffmpeg).parent)]
+    if fmt == "Audio only (mp3)":
+        cmd += ["-x", "--audio-format", "mp3"]
+    else:
+        if subs:
+            cmd += ["--write-subs", "--sub-langs", "en", "--convert-subs", "srt"]
+        if fmt == "1080p":
+            cmd += ["-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]"]
+        elif fmt == "720p":
+            cmd += ["-f", "bestvideo[height<=720]+bestaudio/best[height<=720]"]
+        elif fmt == "480p":
+            cmd += ["-f", "bestvideo[height<=480]+bestaudio/best[height<=480]"]
+        else:
+            cmd += ["-f", "bestvideo+bestaudio/best"]
+        if ffmpeg:
+            # Export video as mkv instead of the source container (webm, mp4, ...).
+            cmd += ["--merge-output-format", "mkv"]
+    cmd.append(url)
+    return cmd
+
+
+def build_ytdlp(parent) -> None:
+    import subprocess
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = parent.winfo_toplevel()
+    path_file = (APP_DIR / ".ytdlp_path.txt")
+    saved = path_file.read_text(encoding="utf-8").strip() if path_file.exists() else ""
+    url_var = tk.StringVar()
+    path_var = tk.StringVar(value=saved)
+    _cfg = load_settings()
+    fmt_var = tk.StringVar(value=_cfg.get("ytdlp_fmt") or "Best video")
+    status_var = tk.StringVar(value="Paste a YouTube, X, or Facebook link.")
+    state = {"proc": None, "cancel": False, "entries": []}
+
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(1, weight=1)
+
+    ttk.Label(frm, text="Link").grid(row=0, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=url_var).grid(row=0, column=1, columnspan=2, sticky="ew", pady=4)
+
+    ttk.Label(frm, text="Save to").grid(row=1, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=path_var).grid(row=1, column=1, sticky="ew", pady=4)
+
+    def choose() -> None:
+        start = path_var.get().strip() or str(Path.home())
+        chosen = filedialog.askdirectory(title="Download folder", initialdir=start if Path(start).is_dir() else str(Path.home()), parent=root)
+        if chosen:
+            path_var.set(chosen)
+            path_file.write_text(chosen, encoding="utf-8")
+
+    ttk.Button(frm, text="Choose folder", command=choose).grid(row=1, column=2, padx=(8, 0), sticky="ew")
+
+    opt = ttk.Frame(frm)
+    opt.grid(row=2, column=0, columnspan=3, sticky="w", pady=8)
+    ttk.Label(opt, text="Format").pack(side="left")
+    fmt_box = ttk.Combobox(
+        opt, textvariable=fmt_var,
+        values=["Best video", "1080p", "720p", "480p", "Audio only (mp3)"],
+        width=18, state="readonly",
+    )
+    fmt_box.pack(side="left", padx=(8, 16))
+    fmt_box.bind("<<ComboboxSelected>>", lambda e: save_setting("ytdlp_fmt", fmt_var.get()))
+
+    subs_var = tk.BooleanVar(value=bool(_cfg.get("ytdlp_subs")))
+
+    def on_subs() -> None:
+        save_setting("ytdlp_subs", subs_var.get())
+
+    ttk.Checkbutton(opt, text="Subtitles", variable=subs_var, command=on_subs).pack(side="left", padx=(0, 16))
+
+    ytdlp_ok = find_ytdlp() is not None
+    ffmpeg_ok = find_ffmpeg() is not None
+    tools_var = tk.StringVar(value=f"yt-dlp: {'ok' if ytdlp_ok else 'missing'}   ffmpeg: {'ok' if ffmpeg_ok else 'missing'}")
+    ttk.Label(opt, textvariable=tools_var).pack(side="left")
+
+    tmpl_row = ttk.Frame(frm)
+    tmpl_row.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+    ttk.Label(tmpl_row, text="Folder template").pack(side="left")
+    tmpl_var = tk.StringVar(value=_cfg.get("ytdlp_template") or "")
+    tmpl_entry = ttk.Entry(tmpl_row, textvariable=tmpl_var)
+    tmpl_entry.pack(side="left", fill="x", expand=True, padx=(8, 0))
+    ttk.Label(tmpl_row, text="e.g. %(uploader)s / leave empty for flat",
+              foreground=T("disabled"), font=("Segoe UI", 9)).pack(side="left", padx=(8, 0))
+
+    def on_template(*_args) -> None:
+        save_setting("ytdlp_template", tmpl_var.get().strip())
+
+    tmpl_var.trace_add("write", on_template)
+
+    log = tk.Text(frm, height=13, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+                  font=("Consolas", 10), relief="flat", wrap="word")
+    log.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=8)
+    frm.rowconfigure(4, weight=1)
+    ttk.Label(frm, textvariable=status_var).grid(row=5, column=0, columnspan=3, sticky="w")
+
+    def write(text: str) -> None:
+        log.insert("end", text + "\n")
+        log.see("end")
+
+    def install_tools() -> None:
+        status_var.set("Installing yt-dlp and ffmpeg...")
+        log.delete("1.0", "end")
+
+        def work() -> None:
+            ok, msg = install_ytdlp_ffmpeg(lambda m: root.after(0, lambda m=m: write(m)))
+            def done() -> None:
+                status_var.set("Tools ready" if ok else f"Install failed: {msg}")
+                y = "ok" if find_ytdlp() else "missing"
+                f = "ok" if find_ffmpeg() else "missing"
+                tools_var.set(f"yt-dlp: {y}   ffmpeg: {f}")
+            root.after(0, done)
+
+        mk_thread(work).start()
+
+    def _run_cmds(cmds: list[list[str]], label: str) -> None:
+        """Run one or more yt-dlp commands in order, streaming output to the log."""
+        log.delete("1.0", "end")
+        for c in cmds:
+            write(" ".join(c))
+        status_var.set("Downloading...")
+        state["cancel"] = False
+        set_tab_status("yt-dlp", "busy")
+
+        def work() -> None:
+            try:
+                for cmd in cmds:
+                    if state["cancel"]:
+                        break
+                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                    state["proc"] = proc
+                    for line in proc.stdout or []:
+                        if state["cancel"]:
+                            proc.terminate()
+                            break
+                        root.after(0, lambda l=line.rstrip(): write(l))
+                    proc.wait()
+                    state["proc"] = None
+                if state["cancel"]:
+                    set_tab_status("yt-dlp", "idle")
+                    root.after(0, lambda: status_var.set("Stopped"))
+                else:
+                    set_tab_status("yt-dlp", "ok")
+                    toast(f"{label} complete", "ok")
+                    session_note(True)
+                    root.after(0, lambda: status_var.set("Done"))
+            except Exception as exc:  # noqa: BLE001
+                set_tab_status("yt-dlp", "fail")
+                root.after(0, lambda: (write(str(exc)), status_var.set("Failed")))
+
+        mk_thread(work).start()
+
+    def _cmd_for(url: str) -> list[str]:
+        fmt = fmt_var.get()
+        save_setting("ytdlp_fmt", fmt)
+        template = tmpl_var.get().strip() or "%(title).80s"
+        return ytdlp_download(ytdlp, find_ffmpeg(), out, fmt, subs_var.get(), template, url)
+
+    def run_download() -> None:
+        url = url_var.get().strip()
+        if not url:
+            messagebox.showinfo("Link", "Paste a YouTube, X, or Facebook link.")
+            return
+        folder = path_var.get().strip()
+        if not folder:
+            messagebox.showinfo("Folder", "Choose a folder first.")
+            choose()
+            return
+        ytdlp = find_ytdlp()
+        if not ytdlp:
+            messagebox.showinfo("Missing", "yt-dlp not found. Click Install tools first.")
+            return
+        out = Path(folder)
+        out.mkdir(parents=True, exist_ok=True)
+        path_file.write_text(str(out), encoding="utf-8")
+        nonlocal _last_ctx
+        _last_ctx = (ytdlp, out)
+        add_link(url, "download", "youtube", expiry_days=0, note="yt-dlp")
+
+        if ytdlp_is_playlist(url):
+            status_var.set("Listing playlist...")
+            log.delete("1.0", "end")
+
+            def list_work() -> None:
+                titles = ytdlp_list_titles(ytdlp, url)
+                if titles:
+                    root.after(0, lambda: pick_entries(titles, url))
+                else:
+                    root.after(0, lambda: _run_cmds([_cmd_for(url)], "Download"))
+
+            mk_thread(list_work).start()
+            return
+        _run_cmds([_cmd_for(url)], "Download")
+
+    _last_ctx: tuple | None = None
+
+    def pick_entries(titles: list[str], url: str) -> None:
+        """Playlist picker: tick the videos you want, download the rest."""
+        ytdlp, out = _last_ctx or (find_ytdlp(), Path(path_var.get().strip() or "."))
+        if not ytdlp:
+            messagebox.showinfo("Missing", "yt-dlp not found. Click Install tools first.")
+            return
+        win = tk.Toplevel(root)
+        win.title("Pick videos")
+        win.geometry("720x520")
+        win.configure(bg=T("bg"))
+        box = ttk.Frame(win, padding=10)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text=f"{len(titles)} videos. Untick anything you do not want.").pack(anchor="w")
+        cv = tk.Canvas(box, bg=T("bg"), highlightthickness=0)
+        sb = ttk.Scrollbar(box, orient="vertical", command=cv.yview)
+        inner = ttk.Frame(cv)
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.create_window((0, 0), window=inner, anchor="nw")
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True, pady=8)
+        sb.pack(side="right", fill="y", pady=8)
+        vars_by_idx: dict[int, tk.BooleanVar] = {}
+        for i, title in enumerate(titles):
+            var = tk.BooleanVar(value=True)
+            vars_by_idx[i] = var
+            ttk.Checkbutton(inner, variable=var).grid(row=i, column=0, sticky="w")
+            ttk.Label(inner, text=f"{i + 1}. {title}").grid(row=i, column=1, sticky="w")
+
+        def all_on() -> None:
+            for var in vars_by_idx.values():
+                var.set(True)
+
+        def all_off() -> None:
+            for var in vars_by_idx.values():
+                var.set(False)
+
+        def invert() -> None:
+            for var in vars_by_idx.values():
+                var.set(not var.get())
+
+        def go() -> None:
+            idxs = sorted(i for i, var in vars_by_idx.items() if var.get())
+            win.destroy()
+            if not idxs:
+                messagebox.showinfo("Nothing selected", "No videos were ticked.")
+                return
+            # --download-archive keeps re-runs from re-downloading what is already there
+            archive = out / ".yt-dlp_archive.txt"
+            cmds = []
+            for i in idxs:
+                cmd = ytdlp_download(ytdlp, find_ffmpeg(), out, fmt_var.get(), subs_var.get(),
+                                     tmpl_var.get().strip() or "%(title).80s", url)
+                cmd += ["--download-archive", str(archive), "--playlist-items", str(i + 1)]
+                cmds.append(cmd)
+            _run_cmds(cmds, f"{len(idxs)} video(s)")
+
+        btns = ttk.Frame(box)
+        btns.pack(anchor="w", pady=(8, 0))
+        ttk.Button(btns, text="All", command=all_on).pack(side="left")
+        ttk.Button(btns, text="None", command=all_off).pack(side="left", padx=6)
+        ttk.Button(btns, text="Invert", command=invert).pack(side="left", padx=6)
+        ttk.Button(btns, text="Download selected", command=go).pack(side="left", padx=(16, 0))
+
+    def stop() -> None:
+        state["cancel"] = True
+        if state["proc"]:
+            try:
+                state["proc"].terminate()
+            except Exception:
+                pass
+        status_var.set("Stopping...")
+
+    def list_formats() -> None:
+        """Show the formats yt-dlp offers for the pasted link (-F)."""
+        url = url_var.get().strip()
+        if not url:
+            messagebox.showinfo("Link", "Paste a link first.")
+            return
+        ytdlp = find_ytdlp()
+        if not ytdlp:
+            messagebox.showinfo("Missing", "yt-dlp not found. Click Install tools first.")
+            return
+        log.delete("1.0", "end")
+        status_var.set("Listing formats...")
+        ffmpeg = find_ffmpeg()
+        cmd = [ytdlp, "-F", url]
+        if ffmpeg:
+            cmd += ["--ffmpeg-location", str(Path(ffmpeg).parent)]
+
+        def work() -> None:
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                state["proc"] = proc
+                for line in proc.stdout or []:
+                    root.after(0, lambda l=line.rstrip(): write(l))
+                proc.wait()
+                root.after(0, lambda: status_var.set("Formats listed" if proc.returncode == 0 else "Failed"))
+            except Exception as exc:  # noqa: BLE001
+                root.after(0, lambda: (write(str(exc)), status_var.set("Failed")))
+
+        mk_thread(work).start()
+
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+    ttk.Button(buttons, text="Download", command=run_download).pack(side="left")
+    ttk.Button(buttons, text="List formats", command=list_formats).pack(side="left", padx=8)
+    ttk.Button(buttons, text="Stop", command=stop).pack(side="left", padx=8)
+    ttk.Button(buttons, text="Install tools", command=install_tools).pack(side="left", padx=8)
+    ttk.Button(buttons, text="Open folder", command=lambda: open_path(path_var.get().strip())).pack(side="right")
+    write("YouTube, X, and Facebook. Video exports as .mkv. Install tools once, then paste a link.")
+    def recheck() -> None:
+        y = "ok" if find_ytdlp() else "missing"
+        f = "ok" if find_ffmpeg() else "missing"
+        tools_var.set(f"yt-dlp: {y}   ffmpeg: {f}")
+        if y == "missing" or f == "missing":
+            write("yt-dlp or ffmpeg is missing. Click Install tools.")
+    root.after(500, recheck)
+
+
+# --- resume scan (#3): find interrupted downloads anywhere on disk -------------
+
+def _find_part_states(root: Path, cap: int = 3000) -> list[Path]:
+    found: list[Path] = []
+    for dirpath, _dirs, files in os.walk(root):
+        for f in files:
+            if f.endswith(".part.json"):
+                found.append(Path(dirpath) / f)
+                if len(found) >= cap:
+                    return found
+    return found
+
+
+def _part_done_pct(meta: dict) -> float:
+    """Rough completion from the per-segment position list (min = bottleneck)."""
+    size = int(meta.get("size") or 0)
+    pos = meta.get("pos") or []
+    if size <= 0 or not isinstance(pos, list) or not pos:
+        return 0.0
+    try:
+        return max(0.0, min(1.0, min(int(p) for p in pos) / size))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def resume_scan_dialog(parent) -> None:
+    """Scan a folder tree for .part.json state files and offer to resume them."""
+    import tkinter as tk
+    from tkinter import ttk, filedialog
+
+    start = str(load_settings().get("ti_folder") or APP_DIR)
+    folder = filedialog.askdirectory(
+        title="Scan for interrupted downloads (.part.json files)",
+        initialdir=start if Path(start).is_dir() else str(APP_DIR),
+        parent=parent,
+    )
+    if not folder:
+        return
+
+    jobs = []  # dicts: state, dest, size, pct, resumable, note
+    for sp in _find_part_states(Path(folder)):
+        dest = sp.with_name(sp.name[: -len(".part.json")])
+        try:
+            meta = json.loads(sp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            jobs.append({"state": sp, "dest": dest, "size": 0, "pct": 0.0,
+                         "resumable": False, "note": "unreadable state file"})
+            continue
+        resumable = bool(meta.get("handle")) and (meta.get("xh") or meta.get("mega"))
+        jobs.append({"state": sp, "dest": dest, "size": int(meta.get("size") or 0),
+                     "pct": _part_done_pct(meta), "resumable": resumable,
+                     "note": "" if resumable else "old format - no source info"})
+
+    win = tk.Toplevel(parent)
+    win.title("Resume scan")
+    win.geometry("860x460")
+    win.configure(bg=T("bg"))
+    box = ttk.Frame(win, padding=10)
+    box.pack(fill="both", expand=True)
+    n_ok = sum(1 for j in jobs if j["resumable"])
+    ttk.Label(
+        box,
+        text=f"Found {len(jobs)} interrupted download(s) under {folder} - "
+             f"{n_ok} resumable. Resume continues each file from where it stopped.",
+    ).pack(anchor="w", pady=(0, 8))
+
+    cols = ("file", "size", "done", "status")
+    tree = ttk.Treeview(box, columns=cols, show="headings", height=14)
+    for c, w, txt in (("file", 420, "File"), ("size", 90, "Size"),
+                      ("done", 70, "Done"), ("status", 200, "Status")):
+        tree.heading(c, text=txt)
+        tree.column(c, width=w, anchor="w")
+    configure_tree_tags(tree)
+    tree.pack(fill="both", expand=True)
+    for i, j in enumerate(jobs):
+        tree.insert("", "end", iid=str(i), values=(
+            str(j["dest"]), _fmt(j["size"]), f"{j['pct'] * 100:.0f}%", j["note"] or "resumable",
+        ), tags=("even" if i % 2 else "odd",))
+    configure_tree_tags(tree)
+
+    log = tk.Text(box, height=6, background=T("log"), foreground=T("log_fg"),
+                  relief="flat", font=("Consolas", 9))
+    log.pack(fill="x", pady=(8, 0))
+
+    state = {"cancel": threading.Event(), "thread": None}
+
+    def write(line: str) -> None:
+        log.insert("end", line + "\n")
+        log.see("end")
+
+    bar = ttk.Progressbar(box, mode="determinate")
+    bar.pack(fill="x", pady=(8, 0))
+
+    def run() -> None:
+        resumable = [j for j in jobs if j["resumable"]]
+        total = sum(j["size"] for j in resumable) or 1
+        prog = Progress(total)
+        done_bytes = 0
+        fails = 0
+        for j in resumable:
+            if state["cancel"].is_set():
+                break
+            sp, dest = j["state"], j["dest"]
+            try:
+                meta = json.loads(sp.read_text(encoding="utf-8"))
+                item = {
+                    "h": meta["handle"], "name": meta.get("name") or dest.name,
+                    "size": int(meta.get("size") or 0), "key": meta["key"],
+                    "mega": bool(meta.get("mega")), "rel": Path(meta.get("rel") or dest.name),
+                }
+                write(f"[resume] {dest.name} ({_fmt(j['size'])})")
+                status = download_one(meta.get("xh", "") or "", item, dest, 2,
+                                      1024 * 1024, prog, state["cancel"])
+                if status == "ok":
+                    done_bytes += int(meta.get("size") or 0)
+                    session_note(True, item["size"])
+                    write(f"[ok] {dest}")
+                else:
+                    write(f"[skip] {dest} (already complete)")
+            except Cancelled:
+                break
+            except Exception as exc:  # noqa: BLE001
+                fails += 1
+                session_note(False)
+                write(f"[fail] {dest}: {exc}")
+            bar["value"] = 100.0 * min(total, done_bytes + j["size"] * 0) / total
+        toast(f"Resume scan done: {len(resumable) - fails} resumed, {fails} failed"
+              if fails else "Resume scan done - all interrupted files completed",
+              "fail" if fails else "ok")
+        write("Done.")
+
+    def start_resume() -> None:
+        if not any(j["resumable"] for j in jobs):
+            return
+        state["cancel"] = threading.Event()
+        state["thread"] = threading.Thread(target=guarded(run), daemon=True)
+        state["thread"].start()
+
+    def delete_states() -> None:
+        n = 0
+        for j in jobs:
+            try:
+                j["state"].unlink(missing_ok=True)
+                part = j["dest"].with_name(j["dest"].name + ".part")
+                part.unlink(missing_ok=True)
+                n += 1
+            except OSError:
+                pass
+        write(f"Deleted {n} state file(s) and their .part files.")
+
+    btns = ttk.Frame(box)
+    btns.pack(fill="x", pady=(8, 0))
+    ttk.Button(btns, text="Resume all found", command=start_resume).pack(side="left")
+    ttk.Button(btns, text="Delete state files", command=delete_states).pack(side="left", padx=8)
+    ttk.Button(btns, text="Close", command=win.destroy).pack(side="right")
+
+
+# --- batch rename (#12): pattern + find/replace with live preview ---------------
+
+_RE_BAD = re.compile(r'[\\/:*?"<>|]')
+
+
+def _safe_filename(name: str) -> str:
+    return _RE_BAD.sub("_", name).strip().rstrip(".") or "file"
+
+
+def batch_rename_dialog(parent) -> None:
+    import tkinter as tk
+    from tkinter import ttk, filedialog
+
+    start = str(load_settings().get("ti_folder") or APP_DIR)
+    folder = filedialog.askdirectory(title="Folder to rename files in",
+                                     initialdir=start if Path(start).is_dir() else str(APP_DIR),
+                                     parent=parent)
+    if not folder:
+        return
+    root_dir = Path(folder)
+
+    win = tk.Toplevel(parent)
+    win.title("Batch rename")
+    win.geometry("900x520")
+    win.configure(bg=T("bg"))
+    box = ttk.Frame(win, padding=10)
+    box.pack(fill="both", expand=True)
+
+    sub_var = tk.BooleanVar(value=False)
+    ttk.Checkbutton(box, text="include subfolders", variable=sub_var).grid(row=0, column=4, sticky="w")
+
+    ttk.Label(box, text="Pattern").grid(row=1, column=0, sticky="w")
+    pat_var = tk.StringVar(value="{name}")
+    ttk.Entry(box, textvariable=pat_var, width=34).grid(row=1, column=1, columnspan=2, sticky="ew", padx=4)
+    ttk.Label(box, text="Find").grid(row=1, column=3, sticky="e")
+    find_var = tk.StringVar(value="")
+    ttk.Entry(box, textvariable=find_var, width=18).grid(row=1, column=4, sticky="w", padx=4)
+    ttk.Label(box, text="Replace with").grid(row=2, column=3, sticky="e")
+    repl_var = tk.StringVar(value="")
+    ttk.Entry(box, textvariable=repl_var, width=18).grid(row=2, column=4, sticky="w", padx=4)
+    ttk.Label(
+        box, foreground=T("disabled"), font=("Segoe UI", 9),
+        text="Tokens: {name} {ext} {n} {show} {date}   -   {show} = its folder name, {date} = file date",
+    ).grid(row=3, column=0, columnspan=5, sticky="w", pady=(2, 6))
+
+    cols = ("old", "new")
+    tree = ttk.Treeview(box, columns=cols, show="headings", height=16)
+    tree.heading("old", text="Current name")
+    tree.heading("new", text="New name")
+    tree.column("old", width=420, anchor="w")
+    tree.column("new", width=420, anchor="w")
+    tree.grid(row=4, column=0, columnspan=5, sticky="nsew")
+    box.rowconfigure(4, weight=1)
+    box.columnconfigure(1, weight=1)
+    sb = ttk.Scrollbar(box, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=sb.set)
+    sb.grid(row=4, column=5, sticky="ns")
+
+    status_var = tk.StringVar(value="")
+    ttk.Label(box, textvariable=status_var, foreground=T("disabled")).grid(
+        row=5, column=0, columnspan=5, sticky="w", pady=(6, 0))
+
+    files: list[Path] = []
+
+    def scan() -> None:
+        files.clear()
+        if sub_var.get():
+            files.extend(sorted(p for p in root_dir.rglob("*") if p.is_file()))
+        else:
+            files.extend(sorted(p for p in root_dir.iterdir() if p.is_file()))
+
+    def preview(*_args) -> None:
+        scan()
+        tree.delete(*tree.get_children())
+        pat, find, repl = pat_var.get(), find_var.get(), repl_var.get()
+        n = 0
+        for i, f in enumerate(files, 1):
+            n += 1
+            new = pat
+            new = new.replace("{name}", f.stem).replace("{ext}", f.suffix)
+            new = new.replace("{n}", str(n)).replace("{show}", f.parent.name)
+            try:
+                new = new.replace("{date}", time.strftime("%Y-%m-%d", time.localtime(f.stat().st_mtime)))
+            except OSError:
+                new = new.replace("{date}", "")
+            if find:
+                new = new.replace(find, repl)
+            new = _safe_filename(new)
+            if not new.lower().endswith(f.suffix.lower()) and f.suffix:
+                new += f.suffix
+            tree.insert("", "end", iid=str(i - 1), values=(f.name, new),
+                        tags=("even" if i % 2 else "odd",))
+        status_var.set(f"{len(files)} file(s). Nothing is renamed until you press Apply.")
+
+    def apply() -> None:
+        renamed = skipped = 0
+        for i, f in enumerate(files):
+            item = tree.item(str(i))
+            if not item.get("values"):
+                continue
+            new = str(item["values"][1])
+            if new == f.name:
+                skipped += 1
+                continue
+            target = f.with_name(new)
+            k = 2
+            while target.exists():
+                target = f.with_name(f"{f.stem} ({k}){f.suffix}")
+                k += 1
+            try:
+                f.rename(target)
+                renamed += 1
+            except OSError as exc:
+                status_var.set(f"Stop: {f}: {exc}")
+                return
+        status_var.set(f"Renamed {renamed} file(s), {skipped} unchanged.")
+        preview()
+
+    for var in (pat_var, find_var, repl_var):
+        var.trace_add("write", preview)
+    sub_var.trace_add("write", preview)
+    ttk.Button(box, text="Apply renames", command=apply).grid(row=5, column=4, sticky="e", pady=(6, 0))
+    ttk.Button(box, text="Close", command=win.destroy).grid(row=0, column=5, sticky="e")
+    preview()
+
+
+# --- .suqp link packs (#8): portable bundles of selected links -----------------
+
+def _suqp_payload(links: list[dict], note: str) -> dict:
+    return {
+        "type": "suqp",
+        "version": 1,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "note": note,
+        "count": len(links),
+        "links": [
+            {k: it.get(k, "") for k in
+             ("url", "kind", "service", "title", "size", "created",
+              "expiry_days", "note", "downloaded")}
+            for it in links
+        ],
+    }
+
+
+def export_suqp(parent, urls: list[str]) -> str:
+    """Pack the given links (matched by URL) into a .suqp zip. Returns path or ''."""
+    import zipfile
+    from tkinter import filedialog, simpledialog
+
+    by_url = {it.get("url"): it for it in load_links()}
+    links = [by_url[u] for u in urls if u in by_url]
+    if not links:
+        toast("Nothing selected to pack", "fail")
+        return ""
+    default = re.sub(r'[^\w-]', "_", (links[0].get("title") or "suq_pack"))[:40]
+    path = filedialog.asksaveasfilename(
+        title="Save link pack (.suqp)",
+        defaultextension=".suqp",
+        filetypes=[("SuQ packs", "*.suqp"), ("All files", "*.*")],
+        initialfile=default or "suq_pack",
+        parent=parent,
+    )
+    if not path:
+        return ""
+    note = simpledialog.askstring(
+        "Pack note", "Note for this pack (optional):", parent=parent) or ""
+    payload = _suqp_payload(links, note)
+    try:
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("pack.json", json.dumps(payload, indent=2))
+    except OSError as exc:
+        toast(f"Could not save pack: {exc}", "fail")
+        return ""
+    toast(f"Packed {len(links)} link(s) into {Path(path).name}", "ok")
+    return path
+
+
+def read_suqp(path: str) -> dict | None:
+    """Parse a .suqp file. Returns the payload dict, or None if invalid."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as zf:
+            data = json.loads(zf.read("pack.json").decode("utf-8"))
+        if data.get("type") == "suqp" and isinstance(data.get("links"), list):
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def import_suqp(parent) -> None:
+    """Pick a .suqp pack, preview it, then merge into the index (duplicates skipped)."""
+    import tkinter as tk
+    from tkinter import ttk, filedialog
+
+    path = filedialog.askopenfilename(
+        title="Open link pack (.suqp)",
+        filetypes=[("SuQ packs", "*.suqp"), ("All files", "*.*")],
+        parent=parent,
+    )
+    if not path:
+        return
+    data = read_suqp(path)
+    if data is None:
+        toast("That file is not a valid .suqp pack", "fail")
+        return
+
+    links = data.get("links") or []
+    existing = {it.get("url") for it in load_links()}
+    fresh = [it for it in links if it.get("url") not in existing]
+
+    win = tk.Toplevel(parent)
+    win.title("Import pack")
+    win.geometry("720x480")
+    win.configure(bg=T("bg"))
+    box = ttk.Frame(win, padding=10)
+    box.pack(fill="both", expand=True)
+    note = (data.get("note") or "").strip()
+    head = (f"{Path(path).name} - {len(links)} link(s), created {str(data.get('created', ''))[:10]}"
+            + (f"\nnote: {note}" if note else "")
+            + f"\n{len(fresh)} new, {len(links) - len(fresh)} already in the index (will be skipped)")
+    ttk.Label(box, text=head).pack(anchor="w", pady=(0, 8))
+
+    cols = ("kind", "service", "title", "size")
+    tree = ttk.Treeview(box, columns=cols, show="headings", height=14)
+    for c, w, txt in (("kind", 70, "Kind"), ("service", 90, "Service"),
+                      ("title", 300, "Title"), ("size", 90, "Size")):
+        tree.heading(c, text=txt)
+        tree.column(c, width=w, anchor="w")
+    configure_tree_tags(tree)
+    tree.pack(fill="both", expand=True)
+    for i, it in enumerate(fresh):
+        size = it.get("size") or 0
+        tree.insert("", "end", values=(
+            it.get("kind", ""), it.get("service", ""),
+            (it.get("title") or it.get("url", ""))[:60],
+            _fmt(size) if size else "",
+        ), tags=("even" if i % 2 else "odd",))
+    configure_tree_tags(tree)
+
+    status_var = tk.StringVar(value=f"{len(fresh)} link(s) ready to import.")
+
+    def do_import() -> None:
+        for it in fresh:
+            add_link(
+                it.get("url", ""), it.get("kind", "download"),
+                it.get("service", ""), created=it.get("created") or None,
+                expiry_days=int(it.get("expiry_days") or 90),
+                title=it.get("title", ""), note=it.get("note", ""),
+                size=int(it.get("size") or 0),
+                downloaded=bool(it.get("downloaded")),
+            )
+        skipped = len(links) - len(fresh)
+        toast(f"Imported {len(fresh)} link(s)" + (f", {skipped} duplicate(s) skipped" if skipped else ""), "ok")
+        win.destroy()
+        # tell the Links tab to redraw
+        try:
+            parent.event_generate("<<LinksChanged>>")
+        except Exception:
+            pass
+
+    row = ttk.Frame(box)
+    row.pack(fill="x", pady=(8, 0))
+    ttk.Label(row, textvariable=status_var, foreground=T("disabled")).pack(side="left")
+    ttk.Button(row, text="Import", command=do_import).pack(side="right")
+    ttk.Button(row, text="Cancel", command=win.destroy).pack(side="right", padx=8)
+
+
+def build_links(parent) -> None:
+    import tkinter as tk
+    from tkinter import ttk, messagebox
+
+    root = parent.winfo_toplevel()
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(0, weight=1)
+    frm.rowconfigure(2, weight=1)
+
+    top = ttk.Frame(frm)
+    top.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+    ttk.Label(top, text="Indexed links  —  creation date and 90-day countdown").pack(side="left")
+    confirm_var = tk.BooleanVar(value=bool(load_settings().get("links_confirm_remove", True)))
+
+    def on_confirm() -> None:
+        save_setting("links_confirm_remove", confirm_var.get())
+
+    ttk.Checkbutton(top, text="Ask before removing", variable=confirm_var, command=on_confirm).pack(side="left", padx=(16, 0))
+
+    # search / filter row
+    filt = ttk.Frame(frm)
+    filt.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+    ttk.Label(filt, text="Search").pack(side="left")
+    search_var = tk.StringVar()
+    search_entry = ttk.Entry(filt, textvariable=search_var, width=28)
+    search_entry.pack(side="left", padx=(6, 12))
+    ttk.Label(filt, text="Kind").pack(side="left")
+    kind_var = tk.StringVar(value="All")
+    kind_box = ttk.Combobox(filt, textvariable=kind_var, values=["All", "upload", "download"], width=9, state="readonly")
+    kind_box.pack(side="left", padx=(6, 12))
+    ttk.Label(filt, text="Service").pack(side="left")
+    svc_var = tk.StringVar(value="All")
+    svc_box = ttk.Combobox(filt, textvariable=svc_var, values=["All"], width=12, state="readonly")
+    svc_box.pack(side="left", padx=(6, 12))
+    history_var = tk.BooleanVar(value=False)
+    ttk.Checkbutton(filt, text="History (downloaded only)", variable=history_var).pack(side="left", padx=(4, 0))
+
+    cols = ("kind", "service", "title", "size", "status", "created", "left", "url")
+    tree = ttk.Treeview(frm, columns=cols, show="headings", height=18)
+    configure_tree_tags(tree)
+    for c, w, label in (
+        ("kind", 60, "Kind"),
+        ("service", 75, "Service"),
+        ("title", 120, "Title"),
+        ("size", 70, "Size"),
+        ("status", 70, "Status"),
+        ("created", 115, "Created"),
+        ("left", 62, "Days left"),
+        ("url", 280, "Link"),
+    ):
+        tree.heading(c, text=label)
+        tree.column(c, width=w, stretch=c == "url")
+    tree.grid(row=2, column=0, sticky="nsew")
+    sb = ttk.Scrollbar(frm, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=sb.set)
+    sb.grid(row=2, column=1, sticky="ns")
+
+    status = tk.StringVar(value="")
+    ttk.Label(frm, textvariable=status).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+    def refresh() -> None:
+        configure_tree_tags(tree)
+        for iid in tree.get_children():
+            tree.delete(iid)
+        items = link_history() if history_var.get() else load_links()
+        # refresh the service filter choices
+        svcs = ["All"] + sorted({it.get("service", "") for it in load_links() if it.get("service")})
+        if svc_box.cget("values") != svcs:
+            svc_box.configure(values=svcs)
+            if svc_var.get() not in svcs:
+                svc_var.set("All")
+        needle = search_var.get().strip().lower()
+        kind_f = kind_var.get()
+        svc_f = svc_var.get()
+        expired_n = warn_n = 0
+        shown = 0
+        for i, it in enumerate(items):
+            if kind_f != "All" and it.get("kind", "") != kind_f:
+                continue
+            if svc_f != "All" and it.get("service", "") != svc_f:
+                continue
+            if needle and not (needle in (it.get("url") or "").lower() or needle in (it.get("title") or "").lower() or needle in (it.get("service") or "").lower()):
+                continue
+            left = days_left(it)
+            exp = it.get("expiry_days") or 0
+            base = "even" if i % 2 == 0 else "odd"
+            if exp > 0 and left == 0:
+                tag = f"{base}-expired"
+                left_txt = "EXPIRED"
+                expired_n += 1
+            elif exp > 0 and left <= 7:
+                tag = f"{base}-warn"
+                left_txt = f"⚠ {left}d"
+                warn_n += 1
+            else:
+                tag = base
+                left_txt = "n/a" if exp == 0 else f"{left}d"
+            size = it.get("size") or 0
+            status_txt = "downloaded" if it.get("downloaded") else "listed"
+            tree.insert("", "end", values=(
+                it.get("kind", ""),
+                it.get("service", ""),
+                (it.get("title") or "")[:40],
+                _fmt(size) if size else "",
+                status_txt,
+                (it.get("created") or "")[:16].replace("T", " "),
+                left_txt,
+                it.get("url", ""),
+            ), tags=(tag,))
+            shown += 1
+        extra = f"   ({expired_n} expired, {warn_n} expiring within 7 days)" if (expired_n or warn_n) else ""
+        view = "history" if history_var.get() else "all"
+        status.set(f"{shown} of {len(items)} links shown ({view}){extra}")
+
+    def copy_sel() -> None:
+        sel = tree.selection()
+        if not sel:
+            return
+        url = tree.item(sel[0], "values")[-1]
+        root.clipboard_clear()
+        root.clipboard_append(url)
+        status.set("Copied")
+
+    def remove_sel() -> None:
+        sel = tree.selection()
+        if not sel:
+            return
+        url = tree.item(sel[0], "values")[-1]
+        if confirm_var.get() and not messagebox.askyesno("Remove link", f"Remove this link from the index?\n\n{url}"):
+            return
+        items = [it for it in load_links() if it.get("url") != url]
+        save_links(items)
+        refresh()
+
+    def open_sel() -> None:
+        sel = tree.selection()
+        if not sel:
+            return
+        url = tree.item(sel[0], "values")[-1]
+        try:
+            import webbrowser
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    def scan_links() -> None:
+        win = tk.Toplevel(root)
+        win.title("Scan downloaded links")
+        win.geometry("640x420")
+        win.configure(bg=T("bg"))
+        ttk.Label(win, text="Paste links, one per line. Scans several at once and fills size + date.").pack(anchor="w", padx=12, pady=(12, 4))
+        box = tk.Text(win, height=14, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"), font=("Consolas", 10), relief="flat", wrap="none")
+        box.pack(fill="both", expand=True, padx=12, pady=4)
+
+        def do_scan() -> None:
+            raw = box.get("1.0", "end")
+            urls = [ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            if not urls:
+                status.set("Nothing to scan")
+                return
+            status.set(f"Scanning {len(urls)} links in parallel...")
+            win.destroy()
+
+            def one(u: str) -> None:
+                try:
+                    if "transfer.it" in u or (len(u) >= 12 and "/" not in u):
+                        xh = parse_xh(u)
+                        nodes = list_nodes(xh)
+                        created = link_created_ts(nodes)
+                        files = build_files(nodes)
+                        total = sum(f["size"] for f in files)
+                        add_link(
+                            u if u.startswith("http") else f"https://transfer.it/t/{xh}",
+                            "download", "transfer.it", created=created, expiry_days=90,
+                            note="scanned", size=total,
+                        )
+                    elif "mega.nz" in u or "mega.co.nz" in u:
+                        try:
+                            _node, files = mega_public_files(u)
+                            total = sum(f["size"] for f in files)
+                        except Exception:
+                            total = 0
+                        add_link(u, "download", "mega", expiry_days=90, note="scanned", size=total)
+                    elif "archive.org" in u:
+                        add_link(u, "download", "archive.org", expiry_days=0, note="scanned")
+                    else:
+                        add_link(u, "download", "other", expiry_days=90, note="scanned")
+                except Exception:
+                    add_link(u, "download", "unknown", expiry_days=90, note="scanned, no date")
+
+            def work() -> None:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=min(6, max(1, len(urls)))) as pool:
+                    list(pool.map(one, urls))
+                root.after(0, lambda: (refresh(), status.set(f"Scanned {len(urls)} links")))
+
+            mk_thread(work).start()
+
+        bt = ttk.Frame(win)
+        bt.pack(fill="x", padx=12, pady=8)
+        ttk.Button(bt, text="Scan", command=do_scan).pack(side="left")
+        ttk.Button(bt, text="Cancel", command=win.destroy).pack(side="left", padx=8)
+
+    def remove_expired() -> None:
+        items = load_links()
+        keep = [it for it in items if not (int(it.get("expiry_days") or 0) > 0 and days_left(it) == 0)]
+        removed = len(items) - len(keep)
+        if not removed:
+            status.set("No expired links")
+            return
+        if not confirm_var.get() or messagebox.askyesno("Remove expired", f"Remove {removed} expired link(s) from the index?"):
+            save_links(keep)
+            refresh()
+            status.set(f"Removed {removed} expired link(s)")
+
+    def recheck_links() -> None:
+        """Re-verify every indexed link in parallel; flag dead ones, update sizes."""
+        items = load_links()
+        if not items:
+            status.set("Nothing to check")
+            return
+        status.set(f"Re-checking {len(items)} links...")
+        results: dict[str, str] = {}
+        lock = threading.Lock()
+
+        def one(it: dict) -> None:
+            url = it.get("url", "")
+            svc = it.get("service", "")
+            ok = None
+            size = None
+            try:
+                if "transfer.it" in url or (svc == "transfer.it"):
+                    xh = parse_xh(url)
+                    nodes = list_nodes(xh)
+                    files = build_files(nodes)
+                    ok = True
+                    size = sum(f["size"] for f in files)
+                elif "mega.nz" in url or "mega.co.nz" in url or svc == "mega":
+                    _node, files = mega_public_files(url)
+                    ok = True
+                    size = sum(f["size"] for f in files)
+                elif "archive.org" in url or svc == "archive.org":
+                    ok = True
+                elif "gofile.io" in url or svc == "gofile":
+                    ok = True
+                else:
+                    ok = True  # unknown service: assume alive
+            except Exception:  # noqa: BLE001
+                ok = False
+            with lock:
+                results[url] = "ok" if ok else "dead"
+                if size is not None:
+                    results[url + "|size"] = size
+
+        def work() -> None:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(8, max(1, len(items)))) as pool:
+                list(pool.map(one, items))
+
+            def apply() -> None:
+                cur = load_links()
+                dead = alive = 0
+                for it in cur:
+                    r = results.get(it.get("url", ""))
+                    if r == "dead":
+                        it["dead"] = True
+                        dead += 1
+                    elif r == "ok":
+                        it["dead"] = False
+                        alive += 1
+                        sz = results.get(it.get("url", "") + "|size")
+                        if sz:
+                            it["size"] = int(sz)
+                save_links(cur)
+                refresh()
+                status.set(f"Re-checked {len(cur)} links: {alive} alive, {dead} dead")
+
+            root.after(0, apply)
+
+        mk_thread(work).start()
+
+    def show_duplicates() -> None:
+        dupes = find_duplicate_links()
+        win = tk.Toplevel(root)
+        win.title("Duplicate files")
+        win.geometry("560x420")
+        win.configure(bg=T("bg"))
+        if not dupes:
+            ttk.Label(win, text="No duplicate files found in the index.").pack(padx=16, pady=16)
+            ttk.Button(win, text="Close", command=win.destroy).pack(pady=(0, 12))
+            return
+        ttk.Label(win, text=f"{len(dupes)} file size+name matches across different links:").pack(anchor="w", padx=12, pady=(12, 4))
+        box = tk.Text(win, height=16, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"), font=("Consolas", 10), relief="flat", wrap="word")
+        box.pack(fill="both", expand=True, padx=12, pady=4)
+        box.insert("1.0", "\n".join(dupes))
+        box.configure(state="disabled")
+        ttk.Button(win, text="Close", command=win.destroy).pack(pady=8)
+
+    def do_export() -> None:
+        path = export_links_csv()
+        if path:
+            status.set(f"Exported to {path}")
+
+    def do_import() -> None:
+        before = len(load_links())
+        import_links_csv(frm)
+        refresh()
+        status.set(f"Index now has {len(load_links())} links (was {before})")
+
+    def pack_selected() -> None:
+        sel = tree.selection()
+        if not sel:
+            status.set("Select links first (Ctrl+click for several), then Pack.")
+            return
+        urls = [tree.item(iid, "values")[-1] for iid in sel]
+        export_suqp(frm, urls)
+
+    btns = ttk.Frame(frm)
+    btns.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+    ttk.Button(btns, text="Copy", command=copy_sel).pack(side="left")
+    ttk.Button(btns, text="Open", command=open_sel).pack(side="left", padx=8)
+    ttk.Button(btns, text="Remove", command=remove_sel).pack(side="left")
+    ttk.Button(btns, text="Remove expired", command=remove_expired).pack(side="left", padx=8)
+    ttk.Button(btns, text="Scan links", command=scan_links).pack(side="left", padx=8)
+    ttk.Button(btns, text="Re-check", command=recheck_links).pack(side="left", padx=8)
+    ttk.Button(btns, text="Duplicates", command=show_duplicates).pack(side="left", padx=8)
+    ttk.Button(btns, text="Export", command=do_export).pack(side="left", padx=8)
+    ttk.Button(btns, text="Import", command=do_import).pack(side="left", padx=8)
+    ttk.Button(btns, text="Pack...", command=lambda: pack_selected()).pack(side="left", padx=8)
+    ttk.Button(btns, text="Open pack", command=lambda: import_suqp(frm)).pack(side="left", padx=8)
+    ttk.Button(btns, text="Resume scan", command=lambda: resume_scan_dialog(frm)).pack(side="left", padx=8)
+    ttk.Button(btns, text="Rename...", command=lambda: batch_rename_dialog(frm)).pack(side="left", padx=8)
+    ttk.Button(btns, text="Refresh", command=refresh).pack(side="right")
+
+    # live filtering as you type / pick
+    search_var.trace_add("write", lambda *_: refresh())
+    kind_var.trace_add("write", lambda *_: refresh())
+    svc_var.trace_add("write", lambda *_: refresh())
+    history_var.trace_add("write", lambda *_: refresh())
+    # refreshed when a pack import adds links from the dialog
+    frm.bind("<<LinksChanged>>", lambda _e: refresh())
+
+    refresh()
+    def tick() -> None:
+        refresh()
+        root.after(60_000, tick)
+    root.after(60_000, tick)
+
+
+# --- TitanCloud ----------------------------------------------------------------
+# titancloud.site packs. The public /pack/<id> page is server-rendered (Next.js)
+# with the file list embedded in its flight payload; the REST API (/api/packs/...)
+# exists but needs a dashboard Bearer key. We parse the public page with a
+# schema-agnostic scanner and accept an optional API key, and log raw responses
+# so the shape can be calibrated against a real pack.
+
+TC_BASE = "https://titancloud.site"
+_TC_NOT_FOUND = "Pack Not Found"
+
+
+def tc_pack_id(url: str) -> str:
+    m = re.search(r"/pack/([A-Za-z0-9_\-]+)", url or "")
+    return m.group(1) if m else (url or "").strip()
+
+
+def tc_http_get(url: str, headers: dict | None = None, timeout: int = 40) -> tuple[int, bytes]:
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, e.read()
+        except Exception:
+            return e.code, b""
+
+
+def tc_flight_json(html: str) -> str:
+    """Concatenate + unescape the Next.js self.__next_f push payloads."""
+    parts = []
+    for lit in re.findall(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)', html):
+        try:
+            parts.append(json.loads('"' + lit + '"'))
+        except json.JSONDecodeError:
+            continue
+    return "\n".join(parts)
+
+
+def tc_scan_files(blob: str) -> list[dict]:
+    """Brace-match scan for JSON objects that look like file entries
+    (a name-ish key plus a size-ish key). Schema-agnostic on purpose."""
+    out: list[dict] = []
+    seen = set()
+    if '"name"' not in blob and '"filename"' not in blob and '"file_name"' not in blob:
+        return out
+    for m in re.finditer(r'\{', blob):
+        start = m.start()
+        depth = 0
+        end = min(len(blob), start + 6000)
+        for i in range(start, end):
+            c = blob[i]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        obj = json.loads(blob[start:i + 1])
+                    except (json.JSONDecodeError, ValueError):
+                        break
+                    if isinstance(obj, dict):
+                        name = obj.get("name") or obj.get("filename") or obj.get("file_name")
+                        size = obj.get("size") or obj.get("bytes") or obj.get("file_size")
+                        if isinstance(name, str) and name and isinstance(size, (int, float)):
+                            key = (name, size)
+                            if key not in seen:
+                                seen.add(key)
+                                out.append(obj)
+                    break
+    return out
+
+
+def tc_file_url(obj: dict) -> str:
+    """Best-effort: pull a download/stream URL out of a file object."""
+    for k in ("seed", "url", "download_url", "stream_url", "src", "link", "download", "href"):
+        v = obj.get(k)
+        if isinstance(v, str) and v:
+            if v.startswith("//"):
+                return "https:" + v
+            if v.startswith("/"):
+                return TC_BASE + v
+            if v.startswith("http"):
+                return v
+    return ""
+
+
+def tc_api(token: str, path: str) -> tuple[int, object]:
+    """GET a TitanCloud API endpoint with the Bearer key. JSON if possible."""
+    st, body = tc_http_get(TC_BASE + path, {"Authorization": f"Bearer {token}",
+                                            "Accept": "application/json"})
+    try:
+        return st, json.loads(body)
+    except Exception:
+        return st, body[:400].decode("utf-8", "replace")
+
+
+def tc_list(token: str, pack_id: str) -> tuple[list[dict], list[str]]:
+    """List a pack's files. Tries the public page first, then the API with a key.
+    Returns (files, diagnostic lines)."""
+    diag: list[str] = []
+    files: list[dict] = []
+
+    # 1) public pack page
+    try:
+        st, html_b = tc_http_get(f"{TC_BASE}/pack/{pack_id}")
+        html = html_b.decode("utf-8", "replace")
+        diag.append(f"public page: HTTP {st}")
+        if _TC_NOT_FOUND in html or "does not exist" in html:
+            diag.append("the site says this pack does not exist / expired")
+        else:
+            blob = tc_flight_json(html)
+            diag.append(f"flight payload: {len(blob):,} chars")
+            found = tc_scan_files(blob)
+            if found:
+                files.extend(found)
+                diag.append(f"scanner found {len(found)} file-like object(s)")
+            else:
+                diag.append("scanner found no file entries in the page")
+    except Exception as exc:
+        diag.append(f"public page failed: {exc}")
+
+    # 2) authenticated API (needs a dashboard key)
+    if token:
+        for path in (f"/api/packs/{pack_id}", f"/api/files?pack={pack_id}"):
+            try:
+                st, data = tc_api(token, path)
+                diag.append(f"API {path}: HTTP {st}")
+                if st == 200:
+                    blob = json.dumps(data) if not isinstance(data, str) else data
+                    found = tc_scan_files(blob)
+                    if found:
+                        files.extend(found)
+                        diag.append(f"  -> {len(found)} file-like object(s)")
+                    else:
+                        diag.append(f"  -> response: {blob[:200]}")
+            except Exception as exc:
+                diag.append(f"API {path} failed: {exc}")
+
+    # dedupe by (name, size)
+    uniq: dict[tuple, dict] = {}
+    for f in files:
+        key = (f.get("name") or f.get("filename") or "", f.get("size") or f.get("bytes") or 0)
+        uniq.setdefault(key, f)
+    return list(uniq.values()), diag
+
+
+def tc_download(url: str, dest: Path, progress, cancel: threading.Event | None) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as fh:
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            chunk = r.read(256 * 1024)
+            if not chunk:
+                break
+            fh.write(chunk)
+            progress.add(len(chunk))
+    return "ok"
+
+
+def build_titancloud(parent) -> None:
+    import tkinter as tk
+    from tkinter import ttk
+
+    frm = ttk.Frame(parent, padding=24)
+    frm.pack(fill="both", expand=True)
+    ttk.Label(frm, text="TitanCloud downloader", font=("Segoe UI", 15, "bold")).pack(anchor="w")
+    ttk.Label(
+        frm, foreground=T("disabled"), font=("Segoe UI", 11),
+        text="Work in progress.\n\nThe TitanCloud download support is being built and tested - "
+             "it will list packs and download files here soon.",
+    ).pack(anchor="w", pady=(12, 0))
+    ttk.Label(frm, text="_Suq", foreground=T("disabled"), font=("Segoe UI", 9)).pack(
+        side="bottom", anchor="se", pady=(24, 0))
+
+
+def build_settings(parent) -> None:
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = parent.winfo_toplevel()
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+
+    ttk.Label(frm, text="Appearance", font=("Segoe UI", 13, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 10))
+    add_theme_toggle(frm).grid(row=1, column=0, sticky="w")
+
+    ttk.Label(frm, text="Accent color").grid(row=2, column=0, sticky="w", pady=(16, 4))
+    acc_row = ttk.Frame(frm)
+    acc_row.grid(row=3, column=0, sticky="w")
+    for i, key in enumerate(ACCENTS):
+        btn = ttk.Button(acc_row, text=("• " if key == accent_name else "") + key.capitalize(),
+                         style="Accent.TButton", command=lambda k=key: set_accent(k))
+        btn._suq_accent_key = key
+        btn.grid(row=0, column=i, padx=2)
+        ACCENT_BUTTONS.append(btn)
+
+    cur_var = tk.StringVar(value=f"Current theme: {theme_name}")
+    THEME_LABELS.append((cur_var, "Current theme: "))
+    ttk.Label(frm, textvariable=cur_var).grid(row=4, column=0, sticky="w", pady=(14, 0))
+    ttk.Label(
+        frm, foreground=T("disabled"), font=("Segoe UI", 9),
+        text="Theme and accent apply to every tab instantly and are remembered between runs.",
+    ).grid(row=5, column=0, sticky="w", pady=(4, 0))
+
+    ttk.Label(frm, text="Behaviour", font=("Segoe UI", 13, "bold")).grid(row=6, column=0, sticky="w", pady=(18, 4))
+    sg = tk.BooleanVar(value=load_settings().get("sleep_guard", True))
+    ttk.Checkbutton(frm, text="Keep the PC awake while transfers run", variable=sg,
+                    command=lambda: save_setting("sleep_guard", sg.get())).grid(row=7, column=0, sticky="w")
+    ct = tk.BooleanVar(value=load_settings().get("close_to_tray", False))
+    ttk.Checkbutton(frm, text="Close button minimises to the tray instead of quitting", variable=ct,
+                    command=lambda: save_setting("close_to_tray", ct.get())).grid(row=8, column=0, sticky="w")
+    sr = tk.BooleanVar(value=load_settings().get("session_report", True))
+    ttk.Checkbutton(frm, text="Show a session report when closing", variable=sr,
+                    command=lambda: save_setting("session_report", sr.get())).grid(row=9, column=0, sticky="w")
+
+    ttk.Label(frm, text="Updates", font=("Segoe UI", 13, "bold")).grid(row=10, column=0, sticky="w", pady=(18, 4))
+    ttk.Label(frm, text=f"Version {APP_VERSION}").grid(row=11, column=0, sticky="w")
+    upd_status = tk.StringVar(value="Checking for updates...")
+    ttk.Label(frm, textvariable=upd_status, foreground=T("disabled")).grid(row=12, column=0, sticky="w")
+    upd_btn = ttk.Button(frm, text="Update now", command=lambda: on_update_now(root))
+    upd_btn.grid(row=13, column=0, sticky="w", pady=(6, 0))
+
+    def on_update_now() -> None:
+        if not UPDATE.get("checked") or not UPDATE.get("ok"):
+            upd_status.set("Checking for updates...")
+
+            def check() -> None:
+                check_update()
+                root.after(0, refresh_upd_status)
+
+            threading.Thread(target=check, daemon=True).start()
+            return
+        if UPDATE.get("available"):
+            do_update(root)
+        else:
+            toast(f"You are on the latest version ({APP_VERSION})", "ok")
+
+    def refresh_upd_status() -> None:
+        if UPDATE.get("available"):
+            upd_status.set(f"Update available: {UPDATE['version']}")
+            upd_btn.configure(text=f"Update to {UPDATE['version']}")
+        elif not UPDATE.get("checked"):
+            upd_status.set("Checking for updates...")
+        elif UPDATE.get("ok"):
+            upd_status.set(f"Up to date ({APP_VERSION})")
+        else:
+            upd_status.set("Could not reach the update feed")
+
+    UPDATE_REFRESH.append(refresh_upd_status)
+
+    ttk.Label(frm, text="_Suq", foreground=T("disabled"), font=("Segoe UI", 9)).grid(
+        row=99, column=0, sticky="se", pady=(20, 0)
+    )
+    frm.rowconfigure(99, weight=1)
+
+
+def launch_app() -> None:
+    global APP_ROOT, TAB_BOOK
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = tk.Tk()
+    APP_ROOT = root
+    root.title("suq_multitool")
+    icon = (APP_DIR / "logo-small-70.png")
+    if icon.exists():
+        try:
+            root.iconphoto(True, tk.PhotoImage(file=str(icon)))
+        except tk.TclError:
+            pass
+    root.geometry("980x740")
+    root.minsize(780, 620)
+    root.configure(bg=T("bg"))
+
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+    style_theme(style)
+
+
+    shell = ttk.Frame(root, padding=(8, 8, 8, 0))
+    shell.pack(fill="both", expand=True)
+    book = ttk.Notebook(shell)
+    book.pack(fill="both", expand=True)
+    ytdlp = ttk.Frame(book)
+    download = ttk.Frame(book)
+    upload = ttk.Frame(book)
+    links = ttk.Frame(book)
+    mega = ttk.Frame(book)
+    gofile = ttk.Frame(book)
+    titan = ttk.Frame(book)
+    archive = ttk.Frame(book)
+    settings = ttk.Frame(book)
+    book.add(ytdlp, text="yt-dlp")
+    book.add(download, text="Transfer.it")
+    book.add(upload, text="Upload")
+    book.add(links, text="Links")
+    book.add(mega, text="Mega")
+    book.add(gofile, text="Gofile")
+    book.add(titan, text="TitanCloud")
+    book.add(archive, text="Archive.org")
+    book.add(settings, text="Settings")
+    TAB_BOOK = book
+    TAB_INDEX.clear()
+    TAB_LABELS.clear()
+    for i, tab in enumerate(book.tabs()):
+        label = str(book.tab(tab, "text"))
+        TAB_INDEX[label] = i
+        TAB_LABELS[label] = label
+    build_ytdlp(ytdlp)
+    launch_gui(download)
+    build_upload(upload)
+    build_links(links)
+    build_mega(mega)
+    build_gofile(gofile)
+    build_titancloud(titan)
+    build_archive(archive)
+    build_settings(settings)
+
+    foot = ttk.Frame(root, padding=(16, 2, 16, 6))
+    foot.pack(fill="x")
+    ttk.Button(foot, text="Mini mode", command=lambda: toggle_mini(root)).pack(side="left")
+    ttk.Label(foot, text="Mini mode shrinks the app to a small always-on-top bar.",
+              foreground=T("disabled"), font=("Segoe UI", 9)).pack(side="left", padx=8)
+
+    def on_close():
+        if load_settings().get("close_to_tray"):
+            ensure_tray(root)
+            root.withdraw()
+            return
+        quit_app(root)
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
+
+    # updates: clean leftovers, then quietly check the feed in the background
+    _cleanup_old_exe()
+
+    def _auto_check() -> None:
+        check_update()
+        for hook in UPDATE_REFRESH:
+            root.after(0, hook)
+        if UPDATE.get("available"):
+            root.after(0, lambda: toast(
+                f"suq_multitool {UPDATE['version']} is available - see Settings > Updates", "info"))
+
+    threading.Thread(target=_auto_check, daemon=True).start()
+
+    fit_window(root, 780, 560)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    try:
+        if "--cli" in sys.argv:
+            sys.argv.remove("--cli")
+            main()
+        else:
+            launch_app()
+    except Exception:
+        import traceback
+        err = traceback.format_exc()
+        log = (APP_DIR / "transferit_error.log")
+        log.write_text(err, encoding="utf-8")
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showerror("Transfer.it download", err[-1200:])
+            r.destroy()
+        except Exception:
+            pass
+        raise
