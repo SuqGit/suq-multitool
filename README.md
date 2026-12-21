@@ -1,45 +1,100 @@
 # suq_multitool
 
-A single-file toolbox for transfer.it, MEGA, Gofile, Archive.org and YouTube
-downloads — one window, no installer, no Python needed.
+A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
+and YouTube downloads. One portable exe — no installer, no Python needed.
 
-## Get started
+**Current version: 1.4.0** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+[Update feed](version.json)
 
-1. Download **suq_multitool.exe** from the releases below (pick the newest version).
-2. Put it in its own folder (e.g. `C:\Tools\suq_multitool\`) and double-click it.
+---
 
-That's it. On first use it downloads yt-dlp and ffmpeg into a `tools\`
-subfolder automatically (or click **Install tools** on the yt-dlp tab).
+## Quick start
 
-> **SmartScreen warning?** The exe is unsigned. Click *More info* → *Run anyway*.
+1. Download `suq_multitool.exe` from the [latest release](https://github.com/SuqGit/suq-multitool/releases/latest).
+2. Put it in its own folder and double-click it.
 
-## What's inside
+First run downloads yt-dlp and ffmpeg into a `tools\` subfolder automatically
+(or click **Install tools** on the yt-dlp tab). Tool installs fall back to
+curl/PowerShell when certificate validation fails, so they work on machines
+with broken CA stores.
 
-| Tab | Does |
-|---|---|
-| **yt-dlp** | Download YouTube videos/playlists/channels. Format picker, subtitles, custom output template, playlist per-video picker, format preview, mp3 export. |
-| **Transfer.it** | Decrypt and download transfer.it shares (MEGA CDN). Multi-file picker, parallel connections, speed limit, resume. |
-| **Upload** | Upload files to transfer.it with progress and resume. |
-| **Links** | An index of every link you've seen: 90-day countdown, expiry warnings, search/filter, duplicate detection, bulk re-check, CSV export/import, .suqp packs (portable link bundles), resume scan, batch rename. |
-| **Mega** | Browse and download public MEGA links/folders. |
-| **Gofile** | Browse and download Gofile folders (token + guest). |
-| **Archive.org** | Download from Archive.org. |
-| **Settings** | Theme (light/dark), accent color, sleep guard, tray mode, session report. |
+> **SmartScreen?** The exe is unsigned — click *More info* → *Run anyway*.
 
-Other niceties: **mini mode** (compact always-on-top bar), **toast
-notifications**, **session report** on close, and it keeps the PC awake
-during big transfers.
+## Tabs
 
-## Your data lives next to the exe
+### yt-dlp
+- YouTube videos, playlists and channels
+- **Playlist picker** — paste a playlist URL, tick individual videos; a
+  download archive skips what's already been fetched
+- **Format preview** — list available resolutions/codecs before downloading
+- Format memory (remembers your last choice), subtitles (srt), mp3 export
+- Custom output template, e.g. `%uploader/%(title)s`
 
-Settings, the links index and `tools\` are saved in the same folder as
-`suq_multitool.exe`. To move to another PC, copy the **whole folder**, not
-just the exe.
+### Transfer.it
+- Decrypts and downloads transfer.it shares straight from MEGA's CDN
+- **Multi-file selection** — pick exactly which files to take
+- Parallel connections, speed limit, files-at-once — all remembered between runs
+- **Resume** — interrupted downloads continue from where they stopped
 
-## Updating
+### Upload
+- Upload files to transfer.it with progress, resume and error logging
 
-Download the newer exe from the releases page and replace the old one (the
-app will do this for you automatically once the in-app updater is enabled).
+### Links
+An index of every link the tool has seen:
+- **90-day countdown** with expiry warnings (⚠ under 7 days, red when expired)
+- **Status column** — `downloaded` vs `listed`, plus a History view (downloads only)
+- Search + Kind/Service filters
+- **Bulk re-check** — re-verify links in parallel, flags dead ones
+- **Duplicates** — finds same-name/same-size entries
+- **Export/Import** as CSV
+- **.suqp packs** — select links, add a note, save as one portable file;
+  importing shows a preview and skips duplicates
+- **Resume scan** — finds every interrupted download (`.part.json`) on disk
+  and resumes them
+- **Batch rename** — pattern tokens `{name} {ext} {n} {show} {date}`,
+  find/replace, live preview
+
+### MEGA
+Browse and download public MEGA links and folders.
+
+### Gofile
+Browse and download Gofile folders — account token or guest access.
+
+### TitanCloud
+Work in progress — pack support is being built and tested.
+
+### Archive.org
+Download from Archive.org.
+
+### Settings
+- Light/dark theme + 8 accent colors (re-tints the whole app instantly)
+- **Sleep guard** — keeps the PC awake during transfers
+- **Tray mode** — close button minimises to the system tray
+- **Session report** — on close: files, data moved, average speed, failures
+- **Updates** — version, feed status and an **Update now** button (see below)
+
+## App-wide features
+
+- **Mini mode** — compact always-on-top bar with live status + progress
+- **Toasts** — small corner notifications on finish/fail, never blocking
+- **Keyboard-friendly tables** — multi-select with Ctrl+click
+- All settings persist in `.settings.json` next to the exe
+
+## Auto-update
+
+On launch the app quietly checks `version.json` in this repo. When a newer
+version exists you get a toast and the **Update now** button on the Settings
+tab downloads it, verifies it, swaps the exe and relaunches — no browser,
+no manual copying.
+
+**Releasing:** upload a new exe as a GitHub release, then bump `"version"`
+in `version.json`. The download URL never changes — it always follows the
+latest release.
+
+## Your data
+
+Everything (settings, links index, tools) is stored **next to the exe**.
+To move PCs, copy the whole folder.
 
 ---
 
