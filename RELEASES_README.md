@@ -10,7 +10,7 @@ Portable downloads of suq_multitool (no Python needed).
 ## version.json format
 ```json
 {
-  "version": "1.0.0",
+  "version": "1.4.2",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
   "notes": "what changed"
 }
