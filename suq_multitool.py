@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.4.5"
+APP_VERSION = "1.4.6"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -422,6 +422,7 @@ def set_accent(key: str) -> None:
 SETTINGS_DEFAULTS = {
     "ti_files": 1, "ti_conns": 2, "ti_limit": 0.0, "ti_folder": "",
     "ytdlp_fmt": "Best video", "ytdlp_subs": False, "ytdlp_template": "",
+    "ytdlp_container": "MKV",
     "links_expiry": 90, "links_confirm_remove": True,
     "sleep_guard": True, "close_to_tray": False, "session_report": True,
     "tc_token": "",
@@ -1314,6 +1315,67 @@ def style_theme(style) -> None:
 
 AERO_PAINTERS: list = []  # header repaints on theme change
 
+# One-line function blurb per tab; shown in the header's blank right side
+# whenever that tab is selected (see add_aero_header / _paint_desc).
+TAB_DESC = {
+    "Quick": "One box for every host: paste transfer.it, gofile, titancloud or archive.org links, add them to a list, download them all.",
+    "yt-dlp": "Download videos and playlists from YouTube and 1000+ other sites, with subtitles and format choice.",
+    "Transfer.it": "Browse transfer.it shares, pick files, and download them decrypted and resumable (MEGA-backed storage).",
+    "Upload": "Upload files to transfer.it and get share links back, with optional expiry.",
+    "Links": "Your link library and download history: what was saved, when it expires, and one-click re-download.",
+    "Mega": "Download mega.nz links and folders. Paste the link with its key; folders list before you pick.",
+    "Gofile": "Download gofile.io shares with a guest account: folder trees, password shares, and resume.",
+    "TitanCloud": "Download titancloud.site zfile shares. The anti-bot proof-of-work gate is solved automatically.",
+    "Archive.org": "List and download archive.org items file-by-file. No account needed.",
+    "Settings": "Theme, accent colour, dark mode, error-log export, and app updates.",
+}
+
+
+def _tab_desc_for(book) -> tuple[str, str]:
+    """(tab name, description) for the currently selected notebook tab."""
+    try:
+        idx = book.index(book.select())
+        label = str(book.tab(idx, "text") or "")
+    except Exception:
+        return "", ""
+    label = re.sub(r"^[^\w]*\s*", "", label).strip()   # drop the busy/ok status icon
+    label = re.sub(r"\s*\(\d+\)$", "", label)          # drop duplicate-tab counter
+    return label, TAB_DESC.get(label, "")
+
+
+def _paint_desc(cv, w: int, name_fill: str, desc_fill: str) -> None:
+    """Draw the selected tab's function blurb in the header's blank right side."""
+    try:
+        book = TAB_BOOK
+        name, desc = _tab_desc_for(book)
+    except Exception:
+        name, desc = "", ""
+    if not desc or w < 720:
+        return
+    x = w - 26
+    avail = max(220, w - 430)  # keep well clear of the title block on the left
+    chars = max(24, int(avail / 6.4))  # ~6.4 px per char at Segoe UI 9
+    words, lines, cur = desc.split(), [], ""
+    for wd in words:
+        if len(cur) + len(wd) + 1 <= chars:
+            cur = (cur + " " + wd).strip()
+        else:
+            lines.append(cur)
+            cur = wd
+    if cur:
+        lines.append(cur)
+    if len(lines) > 2:  # keep it to two lines max
+        lines = lines[:2]
+        lines[-1] = lines[-1][: chars - 1] + "…"
+    if name:
+        cv.create_text(x, 32, anchor="e", text=name.upper(),
+                       font=("Segoe UI Semibold", 9), fill=name_fill)
+    y = 54 if name else 44
+    for ln in lines:
+        cv.create_text(x, y, anchor="e", text=ln,
+                       font=("Segoe UI", 9), fill=desc_fill)
+        y += 15
+
 
 def _aero_logo(cv, x, y, s) -> None:
     """Mini blue-S + up/down arrows logo (the app icon) on the glass header."""
@@ -1332,6 +1394,63 @@ def _aero_logo(cv, x, y, s) -> None:
     cv.create_rectangle(ax - 0.05 * s, y + 0.60 * s, ax + 0.05 * s, y + 0.76 * s, fill=red, outline="")
     cv.create_polygon(ax, y + 0.98 * s, ax - 0.13 * s, y + 0.76 * s, ax + 0.13 * s, y + 0.76 * s,
                       fill=red, outline="")
+
+
+def add_wrap_buttons(parent, pady=(8, 0), padx=0) -> "callable":
+    """A button bar that flows: add buttons with .add(btn) and whenever the
+    window resizes they re-wrap onto more lines instead of clipping off the
+    edge (plain pack(side=left) just hid features on narrow windows)."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    container = ttk.Frame(parent)
+    container.grid(row=99, column=0, columnspan=99, sticky="ew", pady=pady)
+    container.columnconfigure(0, weight=1)
+    specs: list[tuple[str, object]] = []  # (text, command)
+    last_w = [-1]
+
+    def reflow() -> None:
+        w = container.winfo_width()
+        if w <= 1 or not specs:
+            return
+        last_w[0] = w
+        for c in container.winfo_children():
+            c.destroy()
+        # greedily flow buttons left-to-right; buttons are created as children
+        # of their row frame (pack(in_=) silently does nothing across frames,
+        # which is what used to pile them all onto one clipped line)
+        used = 0
+        grid_row = 0
+        cur: ttk.Frame | None = None
+        for text, cmd in specs:
+            # measure with a throwaway probe, then place in the right row
+            probe = ttk.Button(container, text=text, command=cmd)
+            bw = max(70, probe.winfo_reqwidth()) + 12  # + inter-button gap
+            probe.destroy()
+            if cur is None or (used and used + bw > w):
+                cur = ttk.Frame(container)
+                cur.grid(row=grid_row, column=0, sticky="w")
+                grid_row += 1
+                used = 0
+            b = ttk.Button(cur, text=text, command=cmd)
+            b.pack(side="left", padx=6, pady=3)
+            used += bw
+
+    def on_configure(_e=None) -> None:
+        w = container.winfo_width()
+        if w <= 1 or w == last_w[0]:
+            return
+        reflow()
+
+    container.bind("<Configure>", on_configure)
+
+    def add(text: str, command=None) -> None:
+        specs.append((text, command))
+        if container.winfo_width() > 1:
+            reflow()  # re-wrap immediately so the first paint is already correct
+
+    add.reflow = reflow
+    return add
 
 
 def add_aero_header(shell, book) -> None:
@@ -1361,6 +1480,7 @@ def add_aero_header(shell, book) -> None:
             cv.create_text(90, 68, anchor="w",
                            text="Windows XP edition · Luna blue",
                            font=("Tahoma", 9), fill="#cfe1fa")
+            _paint_desc(cv, w, "#ffffff", "#cfe1fa")
             return
         if fam == "win11":
             # Fluent mica: soft vertical gradient, hairline, accent nav pill
@@ -1380,6 +1500,7 @@ def add_aero_header(shell, book) -> None:
                            text="Windows 11 edition · Fluent design",
                            font=("Segoe UI", 9), fill=T("disabled"))
             cv.create_rectangle(88, 84, 132, 87, fill=T("accent"), outline="")
+            _paint_desc(cv, w, T("accent"), T("disabled"))
             return
         if fam == "linux":
             # Yaru: flat header bar, hamburger menu on the right; dark mode
@@ -1397,6 +1518,7 @@ def add_aero_header(shell, book) -> None:
                            text="Linux edition · Yaru style",
                            font=("Cantarell", 9), fill=sub_col)
             cv.create_rectangle(88, 82, 132, 85, fill=T("accent"), outline="")
+            _paint_desc(cv, w, fg_col, sub_col)
             hx = w - 40
             for yy in (34, 42, 50):
                 cv.create_line(hx, yy, hx + 22, yy, fill=sub_col, width=2)
@@ -1416,10 +1538,16 @@ def add_aero_header(shell, book) -> None:
         cv.create_text(90, 68, anchor="w",
                        text="Vista edition · Aero glass",
                        font=("Segoe UI", 9), fill=T("disabled"))
+        _paint_desc(cv, w, T("accent"), T("disabled"))
 
     AERO_PAINTERS.clear()
     AERO_PAINTERS.append(paint)
     cv.bind("<Configure>", paint)
+    # re-paint the header (and its tab blurb) whenever the selected tab changes
+    try:
+        book.bind("<<NotebookChanged>>", lambda _e=None: paint(), add="+")
+    except Exception:
+        pass
     paint()
 
 
@@ -2955,9 +3083,25 @@ def launch_gui(parent=None) -> None:
     ttk.Spinbox(opt, from_=0, to=200, increment=1, textvariable=limit_var, width=5).pack(side="left", padx=(6, 0))
     ttk.Label(opt, text="0 = no limit").pack(side="left", padx=(6, 0))
 
+    hints = ttk.Frame(frm)
+    hints.grid(row=4, column=0, columnspan=3, sticky="w", pady=(0, 4))
+    hint_fg = T("disabled")
+    ttk.Label(hints, text="Files at once:", foreground=hint_fg, font=("Segoe UI", 9)).grid(row=0, column=0, sticky="w")
+    ttk.Label(hints, text="how many files download at the same time. 1-2 is calm, 4 is a good speed-up, 8 is the max.",
+              foreground=hint_fg, font=("Segoe UI", 9)).grid(row=0, column=1, columnspan=2, sticky="w")
+    ttk.Label(hints, text="Connections / file:", foreground=hint_fg, font=("Segoe UI", 9)).grid(row=1, column=0, sticky="w")
+    ttk.Label(hints, text="parallel parts each file is split into. 2-6 suits most connections; small files use fewer automatically. If you see HTTP 509 (rate limit), lower it.",
+              foreground=hint_fg, font=("Segoe UI", 9)).grid(row=1, column=1, columnspan=2, sticky="w")
+    ttk.Label(hints, text="Speed limit:", foreground=hint_fg, font=("Segoe UI", 9)).grid(row=2, column=0, sticky="w")
+    ttk.Label(hints, text="caps the whole tab in MB/s. 0 = unlimited; set it if downloads choke other apps.",
+              foreground=hint_fg, font=("Segoe UI", 9)).grid(row=2, column=1, columnspan=2, sticky="w")
+
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+
     shows_wrap = ttk.LabelFrame(frm, text="Show  ->  folder")
-    shows_wrap.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=2)
-    frm.rowconfigure(4, weight=1)
+    shows_wrap.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=2)
+    frm.rowconfigure(6, weight=1)
     canvas = tk.Canvas(shows_wrap, bg=T("bg"), highlightthickness=0, height=110)
     scroll = ttk.Scrollbar(shows_wrap, orient="vertical", command=canvas.yview)
     show_box = ttk.Frame(canvas)
@@ -2971,7 +3115,7 @@ def launch_gui(parent=None) -> None:
     canvas.bind_all("<Button-5>", lambda e: canvas.yview_scroll(1, "units"))
 
     queue_wrap = ttk.LabelFrame(frm, text="Download queue  (links run in order)")
-    queue_wrap.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=2)
+    queue_wrap.grid(row=7, column=0, columnspan=3, sticky="nsew", pady=2)
     queue_wrap.columnconfigure(0, weight=1)
     q_list = tk.Listbox(
         queue_wrap, height=2, bg=T("entry"), fg=T("fg"),
@@ -2983,23 +3127,20 @@ def launch_gui(parent=None) -> None:
     q_btns = ttk.Frame(queue_wrap)
     q_btns.grid(row=0, column=1, sticky="ns", padx=(6, 0))
 
+    log = tk.Text(frm, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+                  font=("Consolas", 9), relief="flat", wrap="none")
+    log.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=4)
+    frm.rowconfigure(8, weight=1)
+
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
-    bar.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(4, 2))
-    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=7, column=0, columnspan=3, sticky="w")
-    ttk.Label(frm, textvariable=status_var).grid(row=8, column=0, columnspan=3, sticky="w")
-
-    log = tk.Text(frm, height=5, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
-                  font=("Consolas", 9), relief="flat", wrap="none")
-    log.grid(row=9, column=0, columnspan=3, sticky="nsew", pady=4)
-    frm.rowconfigure(9, weight=1)
-
-    buttons = ttk.Frame(frm)
-    buttons.grid(row=10, column=0, columnspan=3, sticky="ew")
+    bar.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(4, 2))
+    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=10, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, textvariable=status_var).grid(row=11, column=0, columnspan=3, sticky="w")
     if owns_root:
-        add_theme_toggle(frm).grid(row=11, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        add_theme_toggle(frm).grid(row=12, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Label(frm, text="_Suq", foreground=T("disabled"), font=("Segoe UI", 9)).grid(
-            row=11, column=2, sticky="e", pady=(8, 0)
+            row=12, column=2, sticky="e", pady=(8, 0)
         )
 
     rows: list[dict] = []
@@ -3636,7 +3777,7 @@ def launch_gui(parent=None) -> None:
     list_btn.pack(side="left")
     pick_all_btn = ttk.Button(buttons, text="Pick files (all)", command=pick_all_files)
     pick_all_btn.pack(side="left", padx=8)
-    start_btn = ttk.Button(buttons, text="Start download", command=run_download)
+    start_btn = ttk.Button(buttons, text="Download", style="Accent.TButton", command=run_download)
     start_btn.pack(side="left", padx=8)
     pause_btn = ttk.Button(buttons, text="Pause", command=toggle_pause, state="disabled")
     pause_btn.pack(side="left", padx=8)
@@ -3735,6 +3876,9 @@ def build_upload(parent) -> None:
     ttk.Button(btns, text="Folders", command=add_folder, width=10).pack(pady=2)
     ttk.Button(btns, text="Remove", command=remove, width=10).pack(pady=2)
     ttk.Button(btns, text="Clear", command=clear, width=10).pack(pady=2)
+    # keep the full button stack visible even when the window is squashed:
+    # row 0 must never shrink below the stack it hosts (4 buttons ~132px).
+    frm.rowconfigure(0, minsize=140)
 
     ttk.Label(frm, text="Title").grid(row=1, column=0, sticky="w", pady=6)
     title_entry = tk.Entry(
@@ -4129,15 +4273,18 @@ def build_mega(parent) -> None:
 
     ttk.Button(frm, text="Choose folder", command=choose).grid(row=1, column=2, padx=(8, 0), sticky="ew")
 
-    log = tk.Text(frm, height=14, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+
+    log = tk.Text(frm, height=8, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
-    log.grid(row=2, column=0, columnspan=3, sticky="nsew", pady=8)
-    frm.rowconfigure(2, weight=1)
+    log.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=8)
+    frm.rowconfigure(3, weight=1)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
-    bar.grid(row=3, column=0, columnspan=3, sticky="ew")
-    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=4, column=0, columnspan=3, sticky="w")
-    ttk.Label(frm, textvariable=status_var).grid(row=5, column=0, columnspan=3, sticky="w")
+    bar.grid(row=4, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=5, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, textvariable=status_var).grid(row=6, column=0, columnspan=3, sticky="w")
 
     def write(text: str) -> None:
         log.insert("end", text + "\n")
@@ -4264,10 +4411,8 @@ def build_mega(parent) -> None:
             state["cancel"].set()
             status_var.set("Stopping...")
 
-    buttons = ttk.Frame(frm)
-    buttons.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 0))
     ttk.Button(buttons, text="List files", command=run_list).pack(side="left")
-    ttk.Button(buttons, text="Download", command=run_download).pack(side="left", padx=8)
+    ttk.Button(buttons, text="Download", style="Accent.TButton", command=run_download).pack(side="left", padx=8)
     ttk.Button(buttons, text="Stop", command=stop).pack(side="left")
     ttk.Button(buttons, text="Open folder", command=lambda: open_path(path_var.get().strip())).pack(side="right")
     write("Public links only. No account. The link must include the #key.")
@@ -4312,15 +4457,18 @@ def build_archive(parent) -> None:
     ttk.Label(frm, text="Only (optional)").grid(row=2, column=0, sticky="w", pady=4)
     ttk.Entry(frm, textvariable=only_var).grid(row=2, column=1, columnspan=2, sticky="ew", pady=4)
 
-    log = tk.Text(frm, height=12, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+
+    log = tk.Text(frm, height=8, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
-    log.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=8)
-    frm.rowconfigure(3, weight=1)
+    log.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=8)
+    frm.rowconfigure(4, weight=1)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
-    bar.grid(row=4, column=0, columnspan=3, sticky="ew")
-    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=5, column=0, columnspan=3, sticky="w")
-    ttk.Label(frm, textvariable=status_var).grid(row=6, column=0, columnspan=3, sticky="w")
+    bar.grid(row=5, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=6, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
 
     def write(text: str) -> None:
         log.insert("end", text + "\n")
@@ -4565,12 +4713,10 @@ def build_archive(parent) -> None:
             status_var.set("Stopping...")
             write("Stopping...")
 
-    buttons = ttk.Frame(frm)
-    buttons.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(8, 0))
     ttk.Button(buttons, text="List files", command=run_list).pack(side="left")
     pick_btn = ttk.Button(buttons, text="Pick files (all)", command=pick_files)
     pick_btn.pack(side="left", padx=8)
-    ttk.Button(buttons, text="Download", command=run_download).pack(side="left")
+    ttk.Button(buttons, text="Download", style="Accent.TButton", command=run_download).pack(side="left")
     ttk.Button(buttons, text="Stop", command=stop).pack(side="left", padx=8)
     ttk.Button(buttons, text="Open folder", command=lambda: open_path(path_var.get().strip())).pack(side="right")
     write("Public items only. No account. Paste a details or download link. List, then Pick files to untick what you do not want.")
@@ -4761,15 +4907,18 @@ def build_gofile(parent) -> None:
     ttk.Spinbox(opt, from_=1, to=16, textvariable=files_var, width=4).pack(side="left", padx=(6, 16))
     ttk.Label(opt, text="Every link lands in its own subfolder. Guest account, no login.").pack(side="left")
 
-    log = tk.Text(frm, height=10, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+
+    log = tk.Text(frm, height=8, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
-    log.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=8)
-    frm.rowconfigure(4, weight=1)
+    log.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=8)
+    frm.rowconfigure(5, weight=1)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
-    bar.grid(row=5, column=0, columnspan=3, sticky="ew")
-    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=6, column=0, columnspan=3, sticky="w")
-    ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
+    bar.grid(row=6, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=7, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, textvariable=status_var).grid(row=8, column=0, columnspan=3, sticky="w")
 
     def write(text: str) -> None:
         log.insert("end", text + "\n")
@@ -4980,11 +5129,9 @@ def build_gofile(parent) -> None:
         if folder and Path(folder).is_dir():
             open_path(folder)
 
-    buttons = ttk.Frame(frm)
-    buttons.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(8, 0))
     list_btn = ttk.Button(buttons, text="List files", command=lambda: run(False))
     list_btn.pack(side="left")
-    dl_btn = ttk.Button(buttons, text="Download all", command=lambda: run(True))
+    dl_btn = ttk.Button(buttons, text="Download all", style="Accent.TButton", command=lambda: run(True))
     dl_btn.pack(side="left", padx=8)
     stop_btn = ttk.Button(buttons, text="Stop", command=stop, state="disabled")
     stop_btn.pack(side="left")
@@ -5151,7 +5298,8 @@ def ytdlp_list_titles(ytdlp: str, url: str) -> list[str]:
     return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
 
 
-def ytdlp_download(ytdlp: str, ffmpeg: str | None, out: Path, fmt: str, subs: bool, template: str, url: str) -> list[str]:
+def ytdlp_download(ytdlp: str, ffmpeg: str | None, out: Path, fmt: str, subs: bool, template: str, url: str,
+                   container: str = "mkv") -> list[str]:
     """Build and return the yt-dlp command for one download."""
     cmd = [ytdlp, "--newline", "--no-mtime", "-o", str(out / f"{template}.%(ext)s")]
     if ffmpeg:
@@ -5161,17 +5309,16 @@ def ytdlp_download(ytdlp: str, ffmpeg: str | None, out: Path, fmt: str, subs: bo
     else:
         if subs:
             cmd += ["--write-subs", "--sub-langs", "en", "--convert-subs", "srt"]
-        if fmt == "1080p":
-            cmd += ["-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]"]
-        elif fmt == "720p":
-            cmd += ["-f", "bestvideo[height<=720]+bestaudio/best[height<=720]"]
-        elif fmt == "480p":
-            cmd += ["-f", "bestvideo[height<=480]+bestaudio/best[height<=480]"]
+        heights = {"4K (2160p)": 2160, "1440p": 1440, "1080p": 1080, "720p": 720, "480p": 480}
+        h = heights.get(fmt)
+        if h:
+            fmt_sel = f"bestvideo[height<={h}]+bestaudio/best[height<={h}]"
         else:
-            cmd += ["-f", "bestvideo+bestaudio/best"]
+            fmt_sel = "bestvideo+bestaudio/best"
+        cmd += ["-f", fmt_sel]
         if ffmpeg:
-            # Export video as mkv instead of the source container (webm, mp4, ...).
-            cmd += ["--merge-output-format", "mkv"]
+            # Export as the chosen container (mkv by default, mp4 on request).
+            cmd += ["--merge-output-format", "mp4" if container.lower() == "mp4" else "mkv"]
     cmd.append(url)
     return cmd
 
@@ -5215,11 +5362,22 @@ def build_ytdlp(parent) -> None:
     ttk.Label(opt, text="Format").pack(side="left")
     fmt_box = ttk.Combobox(
         opt, textvariable=fmt_var,
-        values=["Best video", "1080p", "720p", "480p", "Audio only (mp3)"],
+        values=["Best video", "4K (2160p)", "1440p", "1080p", "720p", "480p", "Audio only (mp3)"],
         width=18, state="readonly",
     )
     fmt_box.pack(side="left", padx=(8, 16))
     fmt_box.bind("<<ComboboxSelected>>", lambda e: save_setting("ytdlp_fmt", fmt_var.get()))
+
+    ttk.Label(opt, text="Save as").pack(side="left")
+    container_var = tk.StringVar(value=_cfg.get("ytdlp_container") or "MKV")
+    cont_box = ttk.Combobox(opt, textvariable=container_var,
+                            values=["MKV", "MP4"], width=7, state="readonly")
+    cont_box.pack(side="left", padx=(8, 16))
+
+    def on_container(*_a) -> None:
+        save_setting("ytdlp_container", container_var.get())
+
+    cont_box.bind("<<ComboboxSelected>>", on_container)
 
     subs_var = tk.BooleanVar(value=bool(_cfg.get("ytdlp_subs")))
 
@@ -5247,11 +5405,17 @@ def build_ytdlp(parent) -> None:
 
     tmpl_var.trace_add("write", on_template)
 
-    log = tk.Text(frm, height=13, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+
+    log = tk.Text(frm, height=10, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
-    log.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=8)
-    frm.rowconfigure(4, weight=1)
-    ttk.Label(frm, textvariable=status_var).grid(row=5, column=0, columnspan=3, sticky="w")
+    log.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=8)
+    frm.rowconfigure(5, weight=1)
+    bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    _vista_bar(bar)
+    bar.grid(row=6, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
 
     def write(text: str) -> None:
         log.insert("end", text + "\n")
@@ -5280,6 +5444,15 @@ def build_ytdlp(parent) -> None:
         status_var.set("Downloading...")
         state["cancel"] = False
         set_tab_status("yt-dlp", "busy")
+        bar.configure(mode="indeterminate")
+        bar.start(12)
+
+        def bar_stop() -> None:
+            try:
+                bar.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            bar.configure(mode="determinate", value=0)
 
         def work() -> None:
             try:
@@ -5297,23 +5470,25 @@ def build_ytdlp(parent) -> None:
                     state["proc"] = None
                 if state["cancel"]:
                     set_tab_status("yt-dlp", "idle")
-                    root.after(0, lambda: status_var.set("Stopped"))
+                    root.after(0, lambda: (status_var.set("Stopped"), bar_stop()))
                 else:
                     set_tab_status("yt-dlp", "ok")
                     toast(f"{label} complete", "ok")
                     session_note(True)
-                    root.after(0, lambda: status_var.set("Done"))
+                    root.after(0, lambda: (status_var.set("Done"), bar_stop()))
             except Exception as exc:  # noqa: BLE001
                 set_tab_status("yt-dlp", "fail")
-                root.after(0, lambda: (write(str(exc)), status_var.set("Failed")))
+                root.after(0, lambda: (write(str(exc)), status_var.set("Failed"), bar_stop()))
 
         mk_thread(work).start()
 
     def _cmd_for(url: str) -> list[str]:
         fmt = fmt_var.get()
         save_setting("ytdlp_fmt", fmt)
+        save_setting("ytdlp_container", container_var.get())
         template = tmpl_var.get().strip() or "%(title).80s"
-        return ytdlp_download(ytdlp, find_ffmpeg(), out, fmt, subs_var.get(), template, url)
+        return ytdlp_download(ytdlp, find_ffmpeg(), out, fmt, subs_var.get(), template, url,
+                              container=container_var.get())
 
     def run_download() -> None:
         url = url_var.get().strip()
@@ -5404,7 +5579,8 @@ def build_ytdlp(parent) -> None:
             cmds = []
             for i in idxs:
                 cmd = ytdlp_download(ytdlp, find_ffmpeg(), out, fmt_var.get(), subs_var.get(),
-                                     tmpl_var.get().strip() or "%(title).80s", url)
+                                     tmpl_var.get().strip() or "%(title).80s", url,
+                                     container=container_var.get())
                 cmd += ["--download-archive", str(archive), "--playlist-items", str(i + 1)]
                 cmds.append(cmd)
             _run_cmds(cmds, f"{len(idxs)} video(s)")
@@ -5455,9 +5631,7 @@ def build_ytdlp(parent) -> None:
 
         mk_thread(work).start()
 
-    buttons = ttk.Frame(frm)
-    buttons.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 0))
-    ttk.Button(buttons, text="Download", command=run_download).pack(side="left")
+    ttk.Button(buttons, text="Download", style="Accent.TButton", command=run_download).pack(side="left")
     ttk.Button(buttons, text="List formats", command=list_formats).pack(side="left", padx=8)
     ttk.Button(buttons, text="Stop", command=stop).pack(side="left", padx=8)
     ttk.Button(buttons, text="Install tools", command=install_tools).pack(side="left", padx=8)
@@ -5939,18 +6113,18 @@ def build_links(parent) -> None:
     cols = ("kind", "service", "title", "size", "status", "created", "left", "url")
     tree = ttk.Treeview(frm, columns=cols, show="headings", height=18)
     configure_tree_tags(tree)
-    for c, w, label in (
-        ("kind", 60, "Kind"),
-        ("service", 75, "Service"),
-        ("title", 120, "Title"),
-        ("size", 70, "Size"),
-        ("status", 70, "Status"),
-        ("created", 115, "Created"),
-        ("left", 62, "Days left"),
-        ("url", 280, "Link"),
+    for c, w, label, stretch in (
+        ("kind", 60, "Kind", False),
+        ("service", 75, "Service", False),
+        ("title", 120, "Title", True),
+        ("size", 70, "Size", False),
+        ("status", 70, "Status", False),
+        ("created", 115, "Created", False),
+        ("left", 62, "Days left", False),
+        ("url", 280, "Link", True),
     ):
         tree.heading(c, text=label)
-        tree.column(c, width=w, stretch=c == "url")
+        tree.column(c, width=w, stretch=stretch)
     tree.grid(row=2, column=0, sticky="nsew")
     sb = ttk.Scrollbar(frm, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=sb.set)
@@ -6216,22 +6390,23 @@ def build_links(parent) -> None:
         urls = [tree.item(iid, "values")[-1] for iid in sel]
         export_suqp(frm, urls)
 
-    btns = ttk.Frame(frm)
-    btns.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-    ttk.Button(btns, text="Copy", command=copy_sel).pack(side="left")
-    ttk.Button(btns, text="Open", command=open_sel).pack(side="left", padx=8)
-    ttk.Button(btns, text="Remove", command=remove_sel).pack(side="left")
-    ttk.Button(btns, text="Remove expired", command=remove_expired).pack(side="left", padx=8)
-    ttk.Button(btns, text="Scan links", command=scan_links).pack(side="left", padx=8)
-    ttk.Button(btns, text="Re-check", command=recheck_links).pack(side="left", padx=8)
-    ttk.Button(btns, text="Duplicates", command=show_duplicates).pack(side="left", padx=8)
-    ttk.Button(btns, text="Export", command=do_export).pack(side="left", padx=8)
-    ttk.Button(btns, text="Import", command=do_import).pack(side="left", padx=8)
-    ttk.Button(btns, text="Pack...", command=lambda: pack_selected()).pack(side="left", padx=8)
-    ttk.Button(btns, text="Open pack", command=lambda: import_suqp(frm)).pack(side="left", padx=8)
-    ttk.Button(btns, text="Resume scan", command=lambda: resume_scan_dialog(frm)).pack(side="left", padx=8)
-    ttk.Button(btns, text="Rename...", command=lambda: batch_rename_dialog(frm)).pack(side="left", padx=8)
-    ttk.Button(btns, text="Refresh", command=refresh).pack(side="right")
+    # buttons that wrap onto new lines as the window narrows - a fixed row
+    # used to clip (and hide) the right-hand ones
+    add_btn_row = add_wrap_buttons(frm, pady=(8, 0))
+    add_btn_row("Copy", copy_sel)
+    add_btn_row("Open", open_sel)
+    add_btn_row("Remove", remove_sel)
+    add_btn_row("Remove expired", remove_expired)
+    add_btn_row("Scan links", scan_links)
+    add_btn_row("Re-check", recheck_links)
+    add_btn_row("Duplicates", show_duplicates)
+    add_btn_row("Refresh", refresh)
+    add_btn_row("Export", do_export)
+    add_btn_row("Import", do_import)
+    add_btn_row("Pack...", lambda: pack_selected())
+    add_btn_row("Open pack", lambda: import_suqp(frm))
+    add_btn_row("Resume scan", lambda: resume_scan_dialog(frm))
+    add_btn_row("Rename...", lambda: batch_rename_dialog(frm))
 
     # live filtering as you type / pick
     search_var.trace_add("write", lambda *_: refresh())
@@ -6535,7 +6710,7 @@ def build_titancloud(parent) -> None:
     files_tree = ttk.Treeview(files_wrap, columns=("name", "size", "status"),
                               show="headings", height=6)
     files_tree.heading("name", text="File")
-    files_tree.column("name", width=430, anchor="w")
+    files_tree.column("name", width=430, anchor="w", stretch=True)
     files_tree.heading("size", text="Size")
     files_tree.column("size", width=90, anchor="e")
     files_tree.heading("status", text="Status")
@@ -6823,6 +6998,522 @@ def build_titancloud(parent) -> None:
         row=10, column=0, columnspan=3, sticky="se", pady=(8, 0))
 
 
+# --- Quick Downloads -------------------------------------------------------------
+# One paste box for every host: transfer.it, gofile, titancloud, archive.org.
+# Each pasted link resolves (API / proof-of-work / metadata) into one or more file
+# rows; Download walks the rows and dispatches to the matching engine. Mega is
+# deliberately absent (its key/token flow needs the dedicated tab).
+
+HOST_NICE = {"ti": "transfer.it", "gf": "gofile", "tc": "titancloud", "ar": "archive.org"}
+
+
+def quick_host(url: str) -> str:
+    """Detect which engine a pasted line belongs to. '' = unknown."""
+    u = (url or "").strip()
+    low = u.lower()
+    if "transfer.it" in low:
+        return "ti"
+    if "gofile.io" in low:
+        return "gf"
+    if "titancloud.site" in low or re.fullmatch(r"[0-9a-f]{16}", low):
+        return "tc"
+    if "archive.org" in low:
+        return "ar"
+    if re.fullmatch(r"[A-Za-z0-9]{12}", u):  # bare transfer.it handle
+        return "ti"
+    return ""
+
+
+def ar_item_id(url: str) -> str:
+    text = url.strip().rstrip("/")
+    for mark in ("/details/", "/download/"):
+        if mark in text:
+            text = text.split(mark, 1)[1]
+            break
+    text = text.split("?", 1)[0].split("#", 1)[0].split("/", 1)[0]
+    if not text or text in ("archive.org", "www.archive.org"):
+        raise ValueError("paste an archive.org/details/ or /download/ link")
+    return text
+
+
+def ar_list_item(ident: str) -> tuple[str, list[dict]]:
+    req = urllib.request.Request(
+        f"https://archive.org/metadata/{ident}",
+        headers={"User-Agent": UA, "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        data = json.loads(resp.read().decode())
+    meta = data.get("metadata") or {}
+    title = meta.get("title") or ident
+    if isinstance(title, list):
+        title = title[0]
+    files = []
+    for f in data.get("files") or []:
+        name = f.get("name") or ""
+        if not name or name.startswith("_") or "/" in name.replace("\\", "/").split("/", 1)[0] and name.endswith((".xml", ".sqlite", ".torrent")):
+            continue
+        size = int(f.get("size") or 0)
+        files.append({
+            "name": name,
+            "size": size,
+            "format": f.get("format") or "",
+            "url": f"https://archive.org/download/{ident}/{urllib.parse.quote(name)}",
+        })
+    files.sort(key=lambda x: x["name"].lower())
+    return str(title), files
+
+
+def ar_download_one(item: dict, dest: Path, progress, cancel) -> str:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    size = int(item.get("size") or 0)
+    if dest.exists() and size and dest.stat().st_size == size:
+        progress.add(size, real=False)
+        return "skip"
+    part = dest.with_name(dest.name + ".part")
+    req = urllib.request.Request(item["url"], headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=120) as resp, open(part, "wb") as fh:
+        while True:
+            if cancel.is_set():
+                raise Cancelled()
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            fh.write(chunk)
+            progress.add(len(chunk))
+    if size and part.stat().st_size != size:
+        raise OSError(f"short file {part.stat().st_size} != {size}")
+    os.replace(part, dest)
+    return "ok"
+
+
+def build_quick(parent) -> None:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = parent.winfo_toplevel()
+    path_file = (APP_DIR / ".quick_path.txt")
+    saved = path_file.read_text(encoding="utf-8").strip() if path_file.exists() else ""
+    path_var = tk.StringVar(value=saved)
+    status_var = tk.StringVar(value="Paste transfer.it, gofile.io, titancloud.site or archive.org links, one per line.")
+    speed_var = tk.StringVar(value="Speed: idle")
+    state = {"cancel": None, "thread": None, "progress": None, "cur": None}
+    uiq: queue.Queue = queue.Queue()
+    entries: dict[int, dict] = {}  # row id -> {"host", "name", "size", "status", "payload"}
+    row_seq = [0]
+
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(1, weight=1)
+
+    ttk.Label(frm, text="Links (one per line)").grid(row=0, column=0, sticky="nw", pady=4)
+    links_wrap = ttk.Frame(frm)
+    links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
+    links_wrap.columnconfigure(0, weight=1)
+    box = tk.Text(
+        links_wrap, height=4, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
+        font=("Consolas", 10), relief="flat", wrap="none",
+        highlightthickness=1, highlightbackground=T("hilite"),
+    )
+    box.grid(row=0, column=0, sticky="nsew")
+    box_sb = ttk.Scrollbar(links_wrap, orient="vertical", command=box.yview)
+    box.configure(yscrollcommand=box_sb.set)
+    box_sb.grid(row=0, column=1, sticky="ns")
+
+    ttk.Label(frm, text="Save to").grid(row=1, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=path_var).grid(row=1, column=1, sticky="ew", pady=4)
+
+    def choose() -> None:
+        start = path_var.get().strip() or str(Path.home())
+        chosen = filedialog.askdirectory(
+            title="Folder for Quick downloads",
+            initialdir=start if Path(start).is_dir() else str(Path.home()),
+            parent=root,
+        )
+        if chosen:
+            path_var.set(chosen)
+            try:
+                path_file.write_text(chosen, encoding="utf-8")
+            except OSError:
+                pass
+
+    ttk.Button(frm, text="Choose folder", command=choose).grid(row=1, column=2, padx=(8, 0), pady=4)
+
+    opt = ttk.Frame(frm)
+    opt.grid(row=2, column=0, columnspan=3, sticky="w", pady=6)
+    ttk.Label(opt, text="Connections (transfer.it)").pack(side="left")
+    conns_var = tk.IntVar(value=4)
+    ttk.Spinbox(opt, from_=1, to=8, textvariable=conns_var, width=4).pack(side="left", padx=(6, 16))
+    ttk.Label(opt, text="gofile, titancloud and archive.org download single-stream.").pack(side="left")
+
+    btns = ttk.Frame(frm)
+    btns.grid(row=3, column=0, columnspan=3, sticky="w", pady=(2, 6))
+    add_btn = ttk.Button(btns, text="Add to list")
+    add_btn.pack(side="left", padx=(0, 8))
+    dl_btn = ttk.Button(btns, text="Download", style="Accent.TButton")
+    dl_btn.pack(side="left", padx=(0, 8))
+    stop_btn = ttk.Button(btns, text="Stop", state="disabled")
+    stop_btn.pack(side="left")
+
+    ttk.Label(frm, text="File list").grid(row=4, column=0, sticky="w", pady=(10, 2))
+    listbtns = ttk.Frame(frm)
+    listbtns.grid(row=4, column=2, sticky="e", pady=(10, 2))
+    rm_btn = ttk.Button(listbtns, text="Remove selected", width=15)
+    rm_btn.pack(side="left", padx=(0, 6))
+    clr_btn = ttk.Button(listbtns, text="Clear list", width=10)
+    clr_btn.pack(side="left")
+    files_wrap = ttk.Frame(frm)
+    files_wrap.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=(0, 4))
+    files_wrap.columnconfigure(0, weight=1)
+    files_tree = ttk.Treeview(files_wrap, columns=("host", "name", "size", "status"),
+                              show="headings", height=6)
+    files_tree.heading("host", text="Host")
+    files_tree.column("host", width=90, anchor="w")
+    files_tree.heading("name", text="File")
+    files_tree.column("name", width=370, anchor="w", stretch=True)
+    files_tree.heading("size", text="Size")
+    files_tree.column("size", width=85, anchor="e")
+    files_tree.heading("status", text="Status")
+    files_tree.column("status", width=140, anchor="w")
+    files_tree.grid(row=0, column=0, sticky="nsew")
+    files_sb = ttk.Scrollbar(files_wrap, orient="vertical", command=files_tree.yview)
+    files_tree.configure(yscrollcommand=files_sb.set)
+    files_sb.grid(row=0, column=1, sticky="ns")
+
+    log = tk.Text(frm, height=7, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+                  font=("Consolas", 10), relief="flat", wrap="word")
+    log.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=8)
+    frm.rowconfigure(6, weight=1)
+    bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    _vista_bar(bar)
+    bar.grid(row=7, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=8, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, textvariable=status_var).grid(row=9, column=0, columnspan=3, sticky="w")
+
+    def write(text: str) -> None:
+        log.insert("end", text + "\n")
+        log.see("end")
+
+    def set_row(rid: int, status: str) -> None:
+        e = entries.get(rid)
+        if e is None:
+            return
+        files_tree.item(str(rid), values=(HOST_NICE[e["host"]], e["name"], _fmt(e["size"]), status))
+        files_tree.see(str(rid))
+
+    def set_busy(busy: bool) -> None:
+        for b in (add_btn, dl_btn, rm_btn, clr_btn):
+            b.configure(state="disabled" if busy else "normal")
+        stop_btn.configure(state="normal" if busy else "disabled")
+
+    def remove_selected() -> None:
+        for iid in files_tree.selection():
+            try:
+                entries.pop(int(iid), None)
+            except ValueError:
+                pass
+            files_tree.delete(iid)
+
+    def clear_list() -> None:
+        files_tree.delete(*files_tree.get_children())
+        entries.clear()
+
+    def get_links() -> list[str]:
+        out: list[str] = []
+        for line in box.get("1.0", "end").splitlines():
+            u = line.strip()
+            if u and not u.startswith("#") and u not in out:
+                out.append(u)
+        return out
+
+    def pump() -> None:
+        try:
+            while True:
+                kind, payload = uiq.get_nowait()
+                if kind == "write":
+                    write(payload)
+                elif kind == "status":
+                    status_var.set(payload)
+                elif kind == "row":
+                    rid, status = payload
+                    set_row(rid, status)
+                elif kind == "row_add":
+                    e = payload
+                    rid = row_seq[0]
+                    row_seq[0] += 1
+                    e["status"] = "ready"
+                    entries[rid] = e
+                    files_tree.insert("", "end", iid=str(rid),
+                                      values=(HOST_NICE[e["host"]], e["name"], _fmt(e["size"]), "ready"))
+                    files_tree.see(str(rid))
+                elif kind == "phase":
+                    if payload == "dl":
+                        bar.stop()
+                        bar.configure(mode="determinate", maximum=100)
+                        bar["value"] = 0
+                elif kind == "finish_add":
+                    n_ok, n_bad = payload
+                    bar.stop()
+                    status_var.set(f"{n_ok} link(s) added to the list."
+                                   if n_ok else "Nothing added.")
+                    set_busy(False)
+                elif kind == "finish":
+                    done_line, failed_n, stopped = payload
+                    bar.stop()
+                    bar["value"] = 0 if stopped else 100
+                    status_var.set(done_line)
+                    if failed_n:
+                        write(f"{failed_n} file(s) failed.")
+                    elif not stopped:
+                        write("Done.")
+                    set_busy(False)
+                elif kind == "error":
+                    write(f"error: {payload}")
+                    set_busy(False)
+                    messagebox.showerror("Quick", str(payload))
+        except queue.Empty:
+            pass
+        root.after(200, pump)
+
+    root.after(200, pump)
+
+    def add_to_list() -> None:
+        urls = get_links()
+        if not urls:
+            messagebox.showinfo("Links", "Paste at least one link "
+                                "(transfer.it, gofile.io, titancloud.site or archive.org).")
+            return
+        set_busy(True)
+        set_tab_status("Quick", "busy")
+        status_var.set(f"Resolving {len(urls)} link(s)...")
+        cancel = threading.Event()
+        state["cancel"] = cancel
+        state["progress"] = None
+        state["cur"] = None
+        bar.stop()
+        bar.configure(mode="indeterminate", maximum=100)
+        bar.start(15)  # animated while links resolve
+
+        def add_work() -> None:
+            ok_n = bad_n = 0
+            try:
+                for i, u in enumerate(urls, 1):
+                    if cancel.is_set():
+                        break
+                    uiq.put(("status", f"Resolving link {i}/{len(urls)}..."))
+                    host = quick_host(u)
+                    if not host:
+                        bad_n += 1
+                        uiq.put(("write", f"[fail] {u}: not a transfer.it / gofile / titancloud / archive.org link"))
+                        continue
+                    try:
+                        if host == "ti":
+                            hx = parse_xh(u)
+                            nodes = list_nodes(hx)
+                            created = link_created_ts(nodes)
+                            files = build_files(nodes)
+                            size = 0
+                            for f in files:
+                                f["src_xh"] = hx
+                                size += int(f.get("size") or 0)
+                                uiq.put(("row_add", {"host": "ti", "name": f["name"],
+                                                     "size": int(f.get("size") or 0),
+                                                     "payload": {"xh": hx, "item": f}}))
+                            add_link(u, "download", "transfer.it", created=created, expiry_days=90,
+                                     note="quick tab", downloaded=True, size=size)
+                        elif host == "gf":
+                            cid = gf_content_id(u)
+                            token = gf_guest_token()
+                            title, files = gf_tab_list(token, cid)
+                            size = 0
+                            for f in files:
+                                size += int(f.get("size") or 0)
+                                uiq.put(("row_add", {"host": "gf", "name": f["name"],
+                                                     "size": int(f.get("size") or 0),
+                                                     "payload": {"item": f, "title": title,
+                                                                 "token": token}}))
+                            add_link(u, "download", "gofile", expiry_days=0, note="quick tab",
+                                     downloaded=True, size=size, title=title)
+                        elif host == "tc":
+                            info = tc_resolve(tc_parse_id(u))
+                            uiq.put(("row_add", {"host": "tc", "name": info["name"],
+                                                 "size": int(info.get("size") or 0),
+                                                 "payload": {"url": info["url"]}}))
+                            add_link(u, "download", "titancloud", expiry_days=0, note="quick tab",
+                                     downloaded=True, size=int(info.get("size") or 0),
+                                     title=info["name"])
+                        else:  # ar
+                            ident = ar_item_id(u)
+                            title, files = ar_list_item(ident)
+                            size = 0
+                            for f in files:
+                                size += int(f.get("size") or 0)
+                                uiq.put(("row_add", {"host": "ar", "name": f["name"],
+                                                     "size": int(f.get("size") or 0),
+                                                     "payload": {"item": f, "ident": ident}}))
+                            add_link(u, "download", "archive.org", title=title, expiry_days=0,
+                                     note="quick tab", downloaded=True, size=size)
+                        ok_n += 1
+                        uiq.put(("write", f"[ok] {u}"))
+                    except (Exception, SystemExit) as exc:  # noqa: BLE001
+                        bad_n += 1
+                        msg = str(exc) or "empty or unexpected response"
+                        uiq.put(("write", f"[fail] {u}: {msg}"))
+            except Exception as exc:  # noqa: BLE001
+                log_error("quick", str(exc))
+                uiq.put(("error", str(exc)))
+                return
+            uiq.put(("finish_add", (ok_n, bad_n)))
+
+        state["thread"] = mk_thread(add_work)
+        state["thread"].start()
+
+    def run() -> None:
+        ready = [rid for rid, e in entries.items() if e["status"] == "ready"]
+        if not ready:
+            messagebox.showinfo("File list",
+                                "Nothing is 'ready' in the list.\n"
+                                "Paste links and press Add to list.")
+            return
+        folder = path_var.get().strip()
+        if not folder:
+            choose()
+            folder = path_var.get().strip()
+            if not folder:
+                return
+        out = Path(folder)
+        out.mkdir(parents=True, exist_ok=True)
+        try:
+            conns = max(1, int(conns_var.get()))
+        except (tk.TclError, ValueError):
+            conns = 4
+        save_setting("quick_conns", conns)
+        set_busy(True)
+        set_tab_status("Quick", "busy")
+        log.delete("1.0", "end")
+        status_var.set(f"Downloading {len(ready)} file(s)...")
+        cancel = threading.Event()
+        state["cancel"] = cancel
+        speed_var.set("Speed: idle")
+        state["cur"] = None
+        bar.stop()
+        bar.configure(mode="determinate", maximum=100)
+        bar["value"] = 0
+
+        def work() -> None:
+            bad: list[str] = []
+
+            class _Tap:
+                """Forwards progress.add to the global bar and counts one file's bytes."""
+                inner = None
+                n = 0
+                def add(self, k: int) -> None:
+                    self.inner.add(k)
+                    self.n += k
+
+            try:
+                total = sum(int(entries[rid]["size"]) for rid in ready)
+                progress = Progress(total)
+                state["progress"] = progress
+                uiq.put(("phase", "dl"))
+                uiq.put(("write", f"{len(ready)} file(s), {_fmt(total)}"))
+                for rid in ready:
+                    if cancel.is_set():
+                        break
+                    e = entries[rid]
+                    host = e["host"]
+                    p = e["payload"]
+                    size = int(e["size"])
+                    tap = _Tap()
+                    tap.inner = progress
+                    state["cur"] = (rid, tap, size)
+                    uiq.put(("status", f"Downloading {e['name']}"))
+                    uiq.put(("row", (rid, "downloading 0%")))
+                    try:
+                        if host == "ti":
+                            item = p["item"]
+                            dest = out / (item["name"] if str(item["name"]).lower().endswith(".zip")
+                                          else rel_inside_show(item["rel"]))
+                            if item.get("link"):
+                                st = gf_download_one(item, dest, conns, tap, cancel)
+                            else:
+                                st = download_one(p["xh"], item, dest, conns, 1024 * 1024, tap, cancel)
+                        elif host == "gf":
+                            dest = out / p["title"] / p["item"]["rel"]
+                            st = gf_tab_download_one(p["item"], dest, p["token"], tap, cancel)
+                        elif host == "tc":
+                            dest = out / e["name"]
+                            st = tc_download(p["url"], dest, 1, tap, cancel, known_size=size)
+                        else:  # ar
+                            dest = out / p["ident"] / p["item"]["name"]
+                            st = ar_download_one(p["item"], dest, tap, cancel)
+                        session_note(st in ("ok", "skip"), size if st == "ok" else 0)
+                        uiq.put(("write", f"[{st}] {e['name']}"))
+                        e["status"] = st
+                        state["cur"] = None
+                        uiq.put(("row", (rid, "done" if st in ("ok", "skip") else st)))
+                    except Cancelled:
+                        e["status"] = "stopped"
+                        state["cur"] = None
+                        uiq.put(("row", (rid, "stopped")))
+                        break
+                    except Exception as exc:  # noqa: BLE001
+                        bad.append(e["name"])
+                        e["status"] = "failed"
+                        state["cur"] = None
+                        uiq.put(("write", f"[fail] {e['name']}: {exc}"))
+                        uiq.put(("row", (rid, "failed")))
+                stopped = cancel.is_set()
+                uiq.put(("finish", ("Stopped. Run again to retry (partial files resume where possible)." if stopped
+                                    else progress.line("done"), len(bad), stopped)))
+                set_tab_status("Quick", "fail" if bad else "ok")
+                toast("Quick downloads complete" if not bad
+                      else f"Quick done with {len(bad)} failure(s)",
+                      "fail" if bad else "ok")
+            except Exception as exc:  # noqa: BLE001
+                import traceback
+                log_error("quick", str(exc))
+                set_tab_status("Quick", "fail")
+                try:
+                    (APP_DIR / "quick_errors.log").write_text(traceback.format_exc(), encoding="utf-8")
+                except OSError:
+                    pass
+                uiq.put(("error", str(exc)))
+
+        state["thread"] = mk_thread(work)
+        state["thread"].start()
+
+        def tick() -> None:
+            progress = state.get("progress")
+            if progress is not None:
+                pct, avg, current = progress.sample()
+                bar["value"] = pct
+                speed_var.set(f"Speed: {_fmt(current)}/s  (avg {_fmt(avg)}/s)")
+            cur = state.get("cur")
+            if cur:
+                rid, tap, fsize = cur
+                if str(rid) in files_tree.get_children():
+                    p = min(100, tap.n * 100 // fsize) if fsize else 0
+                    files_tree.item(str(rid), values=(HOST_NICE[entries[rid]["host"]],
+                                                      entries[rid]["name"], _fmt(fsize),
+                                                      f"downloading {p}%"))
+            if state["thread"] is not None and state["thread"].is_alive():
+                root.after(400, tick)
+
+        tick()
+
+    try:
+        conns_var.set(int(load_settings().get("quick_conns", 4)))
+    except (TypeError, ValueError):
+        pass
+    add_btn.configure(command=add_to_list)
+    dl_btn.configure(command=run)
+    rm_btn.configure(command=remove_selected)
+    clr_btn.configure(command=clear_list)
+    stop_btn.configure(command=lambda: state["cancel"] and state["cancel"].set())
+    ttk.Label(frm, text="_Suq", foreground=T("disabled"), font=("Segoe UI", 9)).grid(
+        row=10, column=0, columnspan=3, sticky="se", pady=(8, 0))
+
+
 def build_settings(parent) -> None:
     import tkinter as tk
     from tkinter import ttk
@@ -7020,6 +7711,7 @@ def launch_app() -> None:
     book.pack(fill="both", expand=True, padx=2, pady=2)
     add_aero_header(shell, book)
     ytdlp = ttk.Frame(book)
+    quick = ttk.Frame(book)
     download = ttk.Frame(book)
     upload = ttk.Frame(book)
     links = ttk.Frame(book)
@@ -7029,6 +7721,7 @@ def launch_app() -> None:
     archive = ttk.Frame(book)
     settings = ttk.Frame(book)
     book.add(ytdlp, text="yt-dlp")
+    book.add(quick, text="Quick")
     book.add(download, text="Transfer.it")
     book.add(upload, text="Upload")
     book.add(links, text="Links")
@@ -7049,6 +7742,7 @@ def launch_app() -> None:
     TAB_LABELS.clear()
     TOOL_BUILDERS = {
         "yt-dlp": build_ytdlp,
+        "Quick": build_quick,
         "Transfer.it": launch_gui,
         "Upload": build_upload,
         "Links": build_links,
@@ -7060,6 +7754,7 @@ def launch_app() -> None:
     }
     _initial_tabs = [
         (ytdlp, "yt-dlp", build_ytdlp),
+        (quick, "Quick", build_quick),
         (download, "Transfer.it", launch_gui),
         (upload, "Upload", build_upload),
         (links, "Links", build_links),
@@ -7076,6 +7771,8 @@ def launch_app() -> None:
     _initial_frames = {fr for fr, _l, _b in _initial_tabs}
     for fr, _label, builder in _initial_tabs:
         builder(fr)
+    # now that tabs exist, paint the header's tab blurb (first draw happened too early)
+    root.after(120, lambda: [p() for p in list(AERO_PAINTERS)])
 
     # tab toolbar: +/− duplicate & close tabs, ◀ ▶ reorder (tabs also drag)
     def _current_frame():
