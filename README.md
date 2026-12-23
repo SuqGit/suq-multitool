@@ -230,3 +230,45 @@ Public items only, no account.
 ### Mini mode (bottom-left, every tab)
 
 Shrinks the app into a small always-on-top bar with live status and progress — start a big download, keep working.
+
+## Themes
+
+Four UI editions, each with a light and dark mode. Theme, accent colour and dark mode apply instantly to every tab and are remembered between runs (Settings → Appearance).
+
+| Vista Aero (light) | Vista Aero Midnight |
+|---|---|
+| ![Vista Aero light](screenshots/theme-vista.png) | ![Vista Aero Midnight](screenshots/theme-vista-dark.png) |
+
+| Windows XP (Luna) | Windows XP dark |
+|---|---|
+| ![Windows XP](screenshots/theme-xp.png) | ![Windows XP dark](screenshots/theme-xp-dark.png) |
+
+| Windows 11 (Fluent) | Windows 11 dark |
+|---|---|
+| ![Windows 11](screenshots/theme-win11.png) | ![Windows 11 dark](screenshots/theme-win11-dark.png) |
+
+| Linux (Yaru) | Linux dark |
+|---|---|
+| ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.4.6 patch notes
+
+**Downloader tabs, unified**
+- Every downloader (Transfer.it, Mega, Archive.org, Gofile, yt-dlp) now uses the same layout: inputs, action buttons, log, progress bar, speed and status — in that order.
+- The primary action is an accent-coloured **Download** button; Stop sits beside it, Open folder on the right.
+- yt-dlp gained a progress bar that animates while it works and resets when done, stopped or failed.
+
+**yt-dlp options**
+- New formats: **4K (2160p)** and **1440p** alongside the existing ones.
+- New **Save as** choice: **MKV** (default) or **MP4** — ffmpeg remuxes either way.
+- Both choices are remembered between runs.
+
+**Transfer.it**
+- Hint text under the options explains what each setting means and what to use:
+  - Files at once: 1-2 calm, 4 good speed-up, 8 max.
+  - Connections / file: 2-6 suits most connections; small files use fewer automatically; lower it if you see HTTP 509.
+  - Speed limit: caps the whole tab in MB/s, 0 = unlimited.
+
+**Fixes**
+- Upload tab: Files / Folders / Remove / Clear buttons no longer disappear when the window is squashed vertically.
+- Links tab: buttons stack into rows as the window narrows instead of being clipped.
