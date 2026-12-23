@@ -96,6 +96,9 @@ latest release.
 Everything (settings, links index, tools) is stored **next to the exe**.
 To move PCs, copy the whole folder.
 
+Donations:
+https://ko-fi.com/suq
+or dm @_suq on discord
 ---
 
 *Built with Python + tkinter, packaged with PyInstaller.*
