@@ -37,9 +37,10 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.2"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
+UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
 UPDATE_REFRESH: list = []  # callbacks (Settings status line) run when a check finishes
 
 
@@ -104,30 +105,40 @@ def do_update(root) -> None:
     new = cur.with_name(cur.name + ".new")
     old = cur.with_name(cur.name + ".old")
 
+    def note(msg: str) -> None:
+        UPDATE_LOG["step"] = msg
+
     def work() -> None:
         try:
-            toast(f"Downloading {UPDATE['version']}...", "info")
+            note(f"Downloading {UPDATE['version']}...")
+            root.after(0, lambda: toast(f"Downloading {UPDATE['version']}...", "info"))
             _dl(UPDATE["url"], new, lambda m: None)
+            note("Verifying download...")
             blob = new.read_bytes()[:2]
             if blob != b"MZ" or new.stat().st_size < 1_000_000:
                 raise OSError("downloaded file is not a valid Windows exe")
+            note("Installing...")
             # swap: rename the running exe (allowed on Windows), move the new
             # one into place, relaunch, then exit.
             old.unlink(missing_ok=True)
             cur.rename(old)
             try:
                 os.replace(new, cur)
-                subprocess.Popen([str(cur)])
             except OSError:
                 old.rename(cur)  # put ourselves back
                 raise
+            note("Relaunching...")
+            subprocess.Popen([str(cur)])
             root.after(0, root.destroy)
         except Exception as exc:  # noqa: BLE001
-            toast(f"Update failed: {exc}", "fail")
+            note(f"FAILED: {exc}")
             try:
                 new.unlink(missing_ok=True)
             except OSError:
                 pass
+            root.after(0, lambda: toast(f"Update failed: {exc}", "fail", seconds=12))
+            root.after(0, lambda: messagebox.showerror(
+                "Update failed", str(exc)))
 
     threading.Thread(target=work, daemon=True).start()
 
@@ -375,19 +386,58 @@ def show_session_report(root) -> None:
         win.clipboard_append(text)
         toast("Session summary copied", "ok")
 
+    def quit_from_report() -> None:
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        _hard_exit(root)
+
     row = ttk.Frame(box)
     row.pack()
     ttk.Button(row, text="Copy summary", command=copy_summary).pack(side="left")
-    ttk.Button(row, text="Quit", command=root.destroy).pack(side="left", padx=8)
-    win.protocol("WM_DELETE_WINDOW", root.destroy)
+    ttk.Button(row, text="Quit", command=quit_from_report).pack(side="left", padx=8)
+    win.protocol("WM_DELETE_WINDOW", quit_from_report)
 
 
 def quit_app(root) -> None:
-    """Close the app, showing the session report first if anything happened."""
+    """Close the app for real: stop the tray icon, destroy every window we
+    own, then hard-exit the process (worker threads can keep Python alive
+    after the last window closes, which left the exe stuck in Task Manager)."""
     if load_settings().get("session_report", True) and (SESSION["files"] or SESSION["failed"]):
         show_session_report(root)
-    else:
+        return
+    _hard_exit(root)
+
+
+def _hard_exit(root) -> None:
+    """Destroy all windows + tray, then os._exit so no lingering thread
+    can keep the process alive."""
+    try:
+        if TRAY.get("icon") is not None:
+            try:
+                TRAY["icon"].stop()
+            except Exception:
+                pass
+            TRAY["icon"] = None
+    except Exception:
+        pass
+    try:
+        global _toast_host
+        if _toast_host is not None and _toast_host.winfo_exists():
+            _toast_host.destroy()
+        _toast_host = None
+    except Exception:
+        pass
+    try:
         root.destroy()
+    except Exception:
+        pass
+    # give Tk a moment to finish tearing down windows, then leave
+    try:
+        root.after(200, lambda: os._exit(0))
+    except Exception:
+        os._exit(0)
 
 
 # --- sleep guard (#4): keep Windows awake while transfers run -----------------
@@ -533,12 +583,92 @@ def toggle_mini(root) -> None:
 TRAY: dict = {"icon": None, "root": None, "cmd": None}
 
 
+def set_app_icon(root) -> None:
+    """Give the main window the app icon: embedded ICO when running from the
+    exe, otherwise the bundled logo-small-70.png (or a generated fallback)."""
+    import tkinter as tk
+    try:
+        if getattr(sys, "frozen", False):
+            base = Path(sys.executable).resolve().parent
+            for cand in (base / "app.ico", base / "suq_multitool.ico", base / "icon.ico"):
+                if cand.exists():
+                    root.iconbitmap(default=str(cand))
+                    return
+            root.iconbitmap(default=app_icon_ico())
+            return
+        for cand in (APP_DIR / "logo-small-70.png", APP_DIR / "app_icon.png"):
+            if cand.exists():
+                root.iconphoto(True, tk.PhotoImage(file=str(cand)))
+                return
+        root.iconphoto(True, tk.PhotoImage(data=app_icon_png()))
+    except Exception:
+        pass
+
+
+def _icon_bytes_16() -> bytes:
+    """Render the 16x16 logo (S + arrows) to PNG bytes via PIL."""
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    blue, green, red = (0, 0, 255, 255), (0, 166, 81, 255), (139, 0, 0, 255)
+    pts = [(10, 3), (5, 3), (5, 7), (10, 10), (10, 13), (5, 13)]
+    d.line(pts, fill=blue, width=3, joint="curve")
+    d.rectangle([8, 2, 11, 6], fill=blue)
+    d.rectangle([4, 10, 7, 15], fill=blue)
+    d.polygon([(13, 3), (12, 6), (15, 6)], fill=green)
+    d.rectangle([13, 6, 14, 8], fill=green)
+    d.rectangle([13, 9, 14, 12], fill=red)
+    d.polygon([(13, 15), (12, 12), (15, 12)], fill=red)
+    import io
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+_APP_ICON_CACHE: dict = {}
+
+
+def app_icon_png() -> bytes:
+    if "png" not in _APP_ICON_CACHE:
+        try:
+            _APP_ICON_CACHE["png"] = _icon_bytes_16()
+        except Exception:
+            _APP_ICON_CACHE["png"] = b""
+    return _APP_ICON_CACHE["png"]
+
+
+def app_icon_ico() -> bytes:
+    """Build a multi-size .ico in memory (16/32/48) for the frozen exe."""
+    if "ico" in _APP_ICON_CACHE:
+        return _APP_ICON_CACHE["ico"]
+    import io
+    from PIL import Image
+    imgs = [make_tray_image().resize((s, s), Image.LANCZOS) for s in (16, 32, 48)]
+    buf = io.BytesIO()
+    imgs[0].save(buf, format="ICO", append_images=imgs[1:],
+                 sizes=[(16, 16), (32, 32), (48, 48)])
+    _APP_ICON_CACHE["ico"] = buf.getvalue()
+    return _APP_ICON_CACHE["ico"]
+
+
 def make_tray_image():
+    """Blue blocky S + green up / dark-red down arrows (app logo), 64x64 RGBA."""
     from PIL import Image, ImageDraw
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.ellipse([2, 2, 62, 62], fill=T("accent"))
-    d.ellipse([20, 20, 44, 44], fill="#ffffff")
+    blue, green, red = (0, 0, 255, 255), (0, 166, 81, 255), (139, 0, 0, 255)
+    # S: centerline polyline, thickness 10
+    pts = [(38, 14), (19, 14), (19, 27), (38, 39), (38, 54), (19, 54)]
+    d.line(pts, fill=blue, width=10, joint="curve")
+    # S hooks
+    d.rectangle([33, 10, 43, 25], fill=blue)
+    d.rectangle([14, 39, 24, 58], fill=blue)
+    # green up arrow
+    d.polygon([(52, 11), (45, 25), (59, 25)], fill=green)
+    d.rectangle([49, 25, 55, 35], fill=green)
+    # dark red down arrow
+    d.rectangle([49, 37, 55, 47], fill=red)
+    d.polygon([(52, 60), (45, 47), (59, 47)], fill=red)
     return img
 
 
@@ -5560,7 +5690,7 @@ def build_settings(parent) -> None:
     ttk.Label(frm, text=f"Version {APP_VERSION}").grid(row=11, column=0, sticky="w")
     upd_status = tk.StringVar(value="Checking for updates...")
     ttk.Label(frm, textvariable=upd_status, foreground=T("disabled")).grid(row=12, column=0, sticky="w")
-    upd_btn = ttk.Button(frm, text="Update now", command=lambda: on_update_now(root))
+    upd_btn = ttk.Button(frm, text="Update now", command=lambda: on_click_update())  # defined below
     upd_btn.grid(row=13, column=0, sticky="w", pady=(6, 0))
 
     def on_update_now() -> None:
@@ -5579,17 +5709,57 @@ def build_settings(parent) -> None:
             toast(f"You are on the latest version ({APP_VERSION})", "ok")
 
     def refresh_upd_status() -> None:
+        step = UPDATE.get("step", "")
+        if step and not step.startswith("FAILED"):
+            upd_status.set(f"Updating: {step}")
+            return
         if UPDATE.get("available"):
             upd_status.set(f"Update available: {UPDATE['version']}")
-            upd_btn.configure(text=f"Update to {UPDATE['version']}")
+            upd_btn.configure(text=f"Update to {UPDATE['version']}", state="normal")
         elif not UPDATE.get("checked"):
             upd_status.set("Checking for updates...")
+            upd_btn.configure(state="normal")
         elif UPDATE.get("ok"):
             upd_status.set(f"Up to date ({APP_VERSION})")
+            upd_btn.configure(state="normal")
         else:
             upd_status.set("Could not reach the update feed")
+            upd_btn.configure(state="normal")
+
+    def on_click_update() -> None:
+        # the button must always react visibly, even mid-check
+        if UPDATE.get("available"):
+            upd_btn.configure(state="disabled")
+            upd_status.set("Updating: starting...")
+            do_update(root)
+        elif not UPDATE.get("checked"):
+            upd_status.set("Checking for updates...")
+            upd_btn.configure(state="disabled")
+
+            def check() -> None:
+                check_update()
+                root.after(0, refresh_upd_status)
+
+            threading.Thread(target=check, daemon=True).start()
+        else:
+            toast(f"You are on the latest version ({APP_VERSION})", "ok")
+
+    # keep the status line live while an update downloads/installs
+    def _step_watch() -> None:
+        try:
+            if not upd_btn.winfo_exists():
+                return
+            step = UPDATE.get("step", "")
+            if step and not step.startswith("FAILED"):
+                upd_status.set(f"Updating: {step}")
+            else:
+                refresh_upd_status()
+        except Exception:
+            return
+        root.after(500, _step_watch)
 
     UPDATE_REFRESH.append(refresh_upd_status)
+    root.after(1000, _step_watch)
 
     ttk.Label(frm, text="_Suq", foreground=T("disabled"), font=("Segoe UI", 9)).grid(
         row=99, column=0, sticky="se", pady=(20, 0)
@@ -5605,12 +5775,7 @@ def launch_app() -> None:
     root = tk.Tk()
     APP_ROOT = root
     root.title("suq_multitool")
-    icon = (APP_DIR / "logo-small-70.png")
-    if icon.exists():
-        try:
-            root.iconphoto(True, tk.PhotoImage(file=str(icon)))
-        except tk.TclError:
-            pass
+    set_app_icon(root)
     root.geometry("980x740")
     root.minsize(780, 620)
     root.configure(bg=T("bg"))
@@ -5645,6 +5810,13 @@ def launch_app() -> None:
     book.add(titan, text="TitanCloud")
     book.add(archive, text="Archive.org")
     book.add(settings, text="Settings")
+    # SUQ_TAB env var: open on a specific tab (used for screenshots/testing)
+    init_tab = os.environ.get("SUQ_TAB", "").strip()
+    if init_tab:
+        for i, tab in enumerate(book.tabs()):
+            if str(book.tab(tab, "text")) == init_tab:
+                book.select(i)
+                break
     TAB_BOOK = book
     TAB_INDEX.clear()
     TAB_LABELS.clear()
@@ -5691,7 +5863,13 @@ def launch_app() -> None:
     threading.Thread(target=_auto_check, daemon=True).start()
 
     fit_window(root, 780, 560)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        # safety net: when the main loop ends for any reason, make sure the
+        # process actually exits instead of lingering in Task Manager
+        # (worker threads like pystray/tray polling can keep Python alive)
+        os._exit(0)
 
 
 if __name__ == "__main__":
