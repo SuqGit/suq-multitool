@@ -1,5 +1,5 @@
 {
-  "version": "1.4.6",
-  "url": "https://github.com/suqgit/suq-multitool/releases/download/1.4.6/suq_multitool.exe",
-  "notes": "Consistent downloader tab layouts; yt-dlp gains 4K/1440p and MKV/MP4 choice; Transfer.it setting hints; upload/links resize fixes."
+  "version": "1.4.7",
+  "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
+  "notes": "800x800 window that fits every tab; header shows the selected tab's live description; dark-mode toggle label border fixed; Linux header hamburger lines removed."
 }
