@@ -1,5 +1,5 @@
 {
-  "version": "1.4.4",
+  "version": "1.4.5",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "Theme update: 4 UI editions - Vista Aero, Windows XP (Luna), Windows 11 (Fluent), Linux (Yaru) - each with light & dark mode. Themes & accent dropdowns, dark-mode toggle switch, error log export (Settings > Support), per-edition progress bars."
+  "notes": "TitanCloud downloader is in: paste titancloud.site/zfile links, solve the gate proof-of-work automatically, build a file list with live per-file progress and statuses, download straight into it. Also: honest single-stream downloads (no more fake segmented resume), error log export, themes dropdown + dark-mode slider."
 }
