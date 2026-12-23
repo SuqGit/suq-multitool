@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.4.6"
+APP_VERSION = "1.4.7"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -1503,8 +1503,8 @@ def add_aero_header(shell, book) -> None:
             _paint_desc(cv, w, T("accent"), T("disabled"))
             return
         if fam == "linux":
-            # Yaru: flat header bar, hamburger menu on the right; dark mode
-            # gets the classic Ubuntu aubergine
+            # Yaru: flat header bar; dark mode gets the classic Ubuntu
+            # aubergine
             top, bot = T("aero_top"), T("aero_bot")
             for i in range(h):
                 cv.create_line(0, i, w, i, fill=_mix(top, bot, i / h))
@@ -1519,9 +1519,6 @@ def add_aero_header(shell, book) -> None:
                            font=("Cantarell", 9), fill=sub_col)
             cv.create_rectangle(88, 82, 132, 85, fill=T("accent"), outline="")
             _paint_desc(cv, w, fg_col, sub_col)
-            hx = w - 40
-            for yy in (34, 42, 50):
-                cv.create_line(hx, yy, hx + 22, yy, fill=sub_col, width=2)
             return
         top, bot = T("aero_top"), T("bg")
         for i in range(h):
@@ -1543,9 +1540,11 @@ def add_aero_header(shell, book) -> None:
     AERO_PAINTERS.clear()
     AERO_PAINTERS.append(paint)
     cv.bind("<Configure>", paint)
-    # re-paint the header (and its tab blurb) whenever the selected tab changes
+    # re-paint the header (and its tab blurb) whenever the selected tab changes.
+    # (the ttk event is <<NotebookTabChanged>>; <<NotebookChanged>> never fires,
+    # which left the header stuck showing the first tab's blurb)
     try:
-        book.bind("<<NotebookChanged>>", lambda _e=None: paint(), add="+")
+        book.bind("<<NotebookTabChanged>>", lambda _e=None: paint(), add="+")
     except Exception:
         pass
     paint()
@@ -1662,13 +1661,19 @@ def add_mode_switch(parent) -> "tk.Frame":
     """A sliding pill switch for dark mode, macOS-style."""
     import tkinter as tk
 
-    frm = tk.Frame(parent)
+    # bd=0/highlightthickness=0 are not enough: ttk.Frame parents use the
+    # "clam" focus border, which tk.Label/Frame ignore (they show default
+    # sunken/raised borders) - hence the stray box around the label.
+    frm = tk.Frame(parent, bd=0, highlightthickness=0)
     cv = tk.Canvas(frm, width=54, height=26, highlightthickness=0, bd=0, cursor="hand2")
     cv.pack(side="left", padx=(0, 8))
 
     def paint(_e=None) -> None:
+        # NOTE: don't configure(bg=...) here — a Configure event fires after the
+        # theme switches and would repaint the canvas with the OLD theme color
+        # (leaving a mismatched box around the pill). retint()'s walk() handles
+        # the canvas background; this only draws the pill itself.
         cv.delete("all")
-        cv.configure(bg=T("bg"))
         on = theme_name.endswith("-dark")
         w, h, r = 54, 26, 13
         # track
@@ -1691,7 +1696,7 @@ def add_mode_switch(parent) -> "tk.Frame":
     cv.bind("<Button-1>", lambda e: toggle_mode())
     cv.bind("<Configure>", paint)
     MODE_SWITCHES.append(cv)
-    lbl = tk.Label(frm, text="Light", bg=T("bg"), fg=T("fg"))
+    lbl = tk.Label(frm, text="Light", bg=T("bg"), fg=T("fg"), bd=0, highlightthickness=0)
     lbl.pack(side="left")
     cv._suq_lbl = lbl
     paint()
@@ -3102,7 +3107,7 @@ def launch_gui(parent=None) -> None:
     shows_wrap = ttk.LabelFrame(frm, text="Show  ->  folder")
     shows_wrap.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=2)
     frm.rowconfigure(6, weight=1)
-    canvas = tk.Canvas(shows_wrap, bg=T("bg"), highlightthickness=0, height=110)
+    canvas = tk.Canvas(shows_wrap, bg=T("bg"), highlightthickness=0, height=80)
     scroll = ttk.Scrollbar(shows_wrap, orient="vertical", command=canvas.yview)
     show_box = ttk.Frame(canvas)
     show_box.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -3127,7 +3132,7 @@ def launch_gui(parent=None) -> None:
     q_btns = ttk.Frame(queue_wrap)
     q_btns.grid(row=0, column=1, sticky="ns", padx=(6, 0))
 
-    log = tk.Text(frm, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log = tk.Text(frm, height=4, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 9), relief="flat", wrap="none")
     log.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=4)
     frm.rowconfigure(8, weight=1)
@@ -3833,7 +3838,7 @@ def build_upload(parent) -> None:
     list_frame.columnconfigure(0, weight=1)
     list_frame.rowconfigure(0, weight=1)
     listbox = tk.Listbox(
-        list_frame, height=6, bg=ENTRY_BG, fg=T("fg"),
+        list_frame, height=4, bg=ENTRY_BG, fg=T("fg"),
         selectbackground=ACCENT, selectforeground="white",
         font=("Consolas", 10), relief="flat", highlightthickness=1,
         highlightbackground=T("hilite"), activestyle="none",
@@ -3893,7 +3898,7 @@ def build_upload(parent) -> None:
     ).grid(row=2, column=1, columnspan=2, sticky="ew", pady=6, ipady=4)
     ttk.Label(frm, text="Description").grid(row=3, column=0, sticky="nw", pady=6)
     desc = tk.Text(
-        frm, height=3, bg=ENTRY_BG, fg=T("fg"), insertbackground=T("fg"),
+        frm, height=2, bg=ENTRY_BG, fg=T("fg"), insertbackground=T("fg"),
         font=("Segoe UI", 10), relief="flat", wrap="word",
         highlightthickness=1, highlightbackground=T("hilite"),
     )
@@ -3958,7 +3963,7 @@ def build_upload(parent) -> None:
     bar.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(6, 2))
     ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
     log = tk.Text(
-        frm, height=7, bg=LOG_BG, fg=T("log_fg"), insertbackground=T("fg"),
+        frm, height=5, bg=LOG_BG, fg=T("log_fg"), insertbackground=T("fg"),
         font=("Consolas", 10), relief="flat", wrap="word", state="disabled",
     )
     log.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=4)
@@ -4276,7 +4281,7 @@ def build_mega(parent) -> None:
     buttons = ttk.Frame(frm)
     buttons.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
-    log = tk.Text(frm, height=8, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log = tk.Text(frm, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
     log.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=8)
     frm.rowconfigure(3, weight=1)
@@ -4460,7 +4465,7 @@ def build_archive(parent) -> None:
     buttons = ttk.Frame(frm)
     buttons.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
-    log = tk.Text(frm, height=8, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log = tk.Text(frm, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
     log.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=8)
     frm.rowconfigure(4, weight=1)
@@ -4851,7 +4856,7 @@ def build_gofile(parent) -> None:
     links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
     links_wrap.columnconfigure(0, weight=1)
     box = tk.Text(
-        links_wrap, height=5, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
+        links_wrap, height=4, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
         font=("Consolas", 10), relief="flat", wrap="none",
         highlightthickness=1, highlightbackground=T("hilite"),
     )
@@ -4910,7 +4915,7 @@ def build_gofile(parent) -> None:
     buttons = ttk.Frame(frm)
     buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
-    log = tk.Text(frm, height=8, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log = tk.Text(frm, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
     log.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=8)
     frm.rowconfigure(5, weight=1)
@@ -5408,7 +5413,7 @@ def build_ytdlp(parent) -> None:
     buttons = ttk.Frame(frm)
     buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
-    log = tk.Text(frm, height=10, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log = tk.Text(frm, height=7, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
     log.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=8)
     frm.rowconfigure(5, weight=1)
@@ -6111,7 +6116,7 @@ def build_links(parent) -> None:
     ttk.Checkbutton(filt, text="History (downloaded only)", variable=history_var).pack(side="left", padx=(4, 0))
 
     cols = ("kind", "service", "title", "size", "status", "created", "left", "url")
-    tree = ttk.Treeview(frm, columns=cols, show="headings", height=18)
+    tree = ttk.Treeview(frm, columns=cols, show="headings", height=8)
     configure_tree_tags(tree)
     for c, w, label, stretch in (
         ("kind", 60, "Kind", False),
@@ -6119,9 +6124,9 @@ def build_links(parent) -> None:
         ("title", 120, "Title", True),
         ("size", 70, "Size", False),
         ("status", 70, "Status", False),
-        ("created", 115, "Created", False),
+        ("created", 85, "Created", False),
         ("left", 62, "Days left", False),
-        ("url", 280, "Link", True),
+        ("url", 170, "Link", True),
     ):
         tree.heading(c, text=label)
         tree.column(c, width=w, stretch=stretch)
@@ -6655,7 +6660,7 @@ def build_titancloud(parent) -> None:
     links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
     links_wrap.columnconfigure(0, weight=1)
     box = tk.Text(
-        links_wrap, height=4, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
+        links_wrap, height=3, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
         font=("Consolas", 10), relief="flat", wrap="none",
         highlightthickness=1, highlightbackground=T("hilite"),
     )
@@ -6708,7 +6713,7 @@ def build_titancloud(parent) -> None:
     files_wrap.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=(0, 4))
     files_wrap.columnconfigure(0, weight=1)
     files_tree = ttk.Treeview(files_wrap, columns=("name", "size", "status"),
-                              show="headings", height=6)
+                              show="headings", height=4)
     files_tree.heading("name", text="File")
     files_tree.column("name", width=430, anchor="w", stretch=True)
     files_tree.heading("size", text="Size")
@@ -6720,7 +6725,7 @@ def build_titancloud(parent) -> None:
     files_tree.configure(yscrollcommand=files_sb.set)
     files_sb.grid(row=0, column=1, sticky="ns")
 
-    log = tk.Text(frm, height=8, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log = tk.Text(frm, height=5, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
     log.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=8)
     frm.rowconfigure(6, weight=1)
@@ -7110,7 +7115,7 @@ def build_quick(parent) -> None:
     links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
     links_wrap.columnconfigure(0, weight=1)
     box = tk.Text(
-        links_wrap, height=4, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
+        links_wrap, height=3, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
         font=("Consolas", 10), relief="flat", wrap="none",
         highlightthickness=1, highlightbackground=T("hilite"),
     )
@@ -7165,7 +7170,7 @@ def build_quick(parent) -> None:
     files_wrap.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=(0, 4))
     files_wrap.columnconfigure(0, weight=1)
     files_tree = ttk.Treeview(files_wrap, columns=("host", "name", "size", "status"),
-                              show="headings", height=6)
+                              show="headings", height=4)
     files_tree.heading("host", text="Host")
     files_tree.column("host", width=90, anchor="w")
     files_tree.heading("name", text="File")
@@ -7179,7 +7184,7 @@ def build_quick(parent) -> None:
     files_tree.configure(yscrollcommand=files_sb.set)
     files_sb.grid(row=0, column=1, sticky="ns")
 
-    log = tk.Text(frm, height=7, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log = tk.Text(frm, height=5, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
     log.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=8)
     frm.rowconfigure(6, weight=1)
@@ -7688,7 +7693,7 @@ def launch_app() -> None:
 
     root.report_callback_exception = _on_callback_error
     threading.excepthook = _on_thread_error
-    root.geometry("980x740")
+    root.geometry("800x800")
     root.minsize(780, 620)
     root.configure(bg=T("bg"))
 
