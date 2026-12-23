@@ -102,3 +102,24 @@ or dm @_suq on discord
 ---
 
 *Built with Python + tkinter, packaged with PyInstaller.*
+
+## 1.4.2 patch notes
+
+**Tabs**
+- Draggable tabs: grab any tab with the mouse and drop it where you want (reorder works live while dragging).
+- Reorder buttons (left/right) as an alternative to dragging.
+- **+** opens an extra tab of the current tool (e.g. three Upload tabs, each independent).
+- **-** closes the current tab (the last tab can't be closed).
+- **Reset** button: destroys extra tabs and restores the default nine in order; original tabs keep their contents.
+
+**Updates**
+- The Update button now reacts immediately and shows live progress (Downloading / Verifying / Installing / Relaunching).
+- Update failures show a clear error dialog instead of failing silently.
+- Version inside the exe now matches the release (1.4.2).
+
+**Fixes**
+- Closing the app really closes it now: the tray icon is stopped and the process exits — no more ghost entry in Task Manager.
+- Tab status icons (busy / done / failed) survive tab moves, duplicates and closes.
+
+**Look**
+- App icon everywhere: exe file, window title bar, and system tray (blue S + up/down arrows).
