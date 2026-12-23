@@ -1,5 +1,5 @@
 {
-  "version": "1.4.2",
+  "version": "1.4.4",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "Draggable/reorderable tabs, + tab duplicates, Reset button, close fix, app icon."
+  "notes": "Theme update: 4 UI editions - Vista Aero, Windows XP (Luna), Windows 11 (Fluent), Linux (Yaru) - each with light & dark mode. Themes & accent dropdowns, dark-mode toggle switch, error log export (Settings > Support), per-edition progress bars."
 }
