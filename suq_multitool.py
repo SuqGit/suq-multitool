@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.4"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -166,6 +166,167 @@ else:
 # --- theme (dark / light) ------------------------------------------------------
 
 THEMES = {
+    "vista": {
+        "bg": "#d7e7fa",          # pale Aero sky
+        "entry": "#ffffff",
+        "fg": "#123a63",          # deep navy text
+        "log": "#eef6ff",
+        "log_fg": "#123a63",
+        "accent": "#2a7dde",      # Vista glass blue
+        "hilite": "#aecdf2",
+        "disabled": "#7d9cbd",
+        "hover": "#c2dcf7",
+        "odd": "#e6f1fc",
+        "tree": "#ffffff",
+        "expired": "#c62828",
+        "warn": "#b26a00",
+        # Aero extras
+        "aero_top": "#a4d1ff", "glass_hi": "#7db8f5", "glass_lo": "#1d5fae",
+        "tab": "#eaf3fd", "head": "#dceafb",
+        "btn": "#ffffff", "btn_hover": "#dbeafe", "btn_dis": "#eef2f7",
+        "card": "#ffffff", "card_bd": "#7db8f5",
+    },
+    "vista-dark": {
+        "bg": "#0d1826",          # Aero Midnight
+        "entry": "#14263c",
+        "fg": "#d9e8f8",
+        "log": "#0a141f",
+        "log_fg": "#cfe0f2",
+        "accent": "#3f8fe8",
+        "hilite": "#24466e",
+        "disabled": "#6c86a3",
+        "hover": "#1d3550",
+        "odd": "#11202f",
+        "tree": "#0e1c2c",
+        "expired": "#ff6b6b",
+        "warn": "#ffb86c",
+        # Aero extras
+        "aero_top": "#1a3a5f", "glass_hi": "#6db2f7", "glass_lo": "#17406f",
+        "tab": "#14263c", "head": "#1b3050",
+        "btn": "#14263c", "btn_hover": "#1d3550", "btn_dis": "#101d2e",
+        "card": "#0e1c2c", "card_bd": "#1d3550",
+    },
+    "xp": {
+        "bg": "#ece9d8",          # XP Luna beige
+        "entry": "#ffffff",
+        "fg": "#000000",
+        "log": "#ffffff",
+        "log_fg": "#1a1a1a",
+        "accent": "#0054e3",      # Luna blue
+        "hilite": "#316ac5",
+        "disabled": "#716f64",
+        "hover": "#d8eafa",
+        "odd": "#f4f2e7",
+        "tree": "#ffffff",
+        "expired": "#cc0000",
+        "warn": "#a05a00",
+        # XP extras
+        "aero_top": "#4c8fe8", "aero_bot": "#0647b1",
+        "glass_hi": "#66a4f2", "glass_lo": "#0647b1",
+        "tab": "#ece9d8", "head": "#ece9d8",
+        "btn": "#ece9d8", "btn_hover": "#d8eafa", "btn_dis": "#f1efe2",
+        "card": "#ffffff", "card_bd": "#8ea9cc",
+    },
+    "xp-dark": {
+        "bg": "#333338",          # Luna dark: graphite body, deep Luna blue header
+        "entry": "#3e3e44",
+        "fg": "#e8e8ea",
+        "log": "#26262a",
+        "log_fg": "#d8d8dc",
+        "accent": "#3f7de0",
+        "hilite": "#31609e",
+        "disabled": "#8f8f96",
+        "hover": "#3f4a5c",
+        "odd": "#38383d",
+        "tree": "#38383c",
+        "expired": "#e05a5a",
+        "warn": "#d9a04c",
+        "aero_top": "#3f74cc", "aero_bot": "#0a2f78",
+        "glass_hi": "#66a4f2", "glass_lo": "#0a2f78",
+        "tab": "#3a3a40", "head": "#3f3f46",
+        "btn": "#3e3e44", "btn_hover": "#46464e", "btn_dis": "#35353a",
+        "card": "#38383c", "card_bd": "#4a4a52",
+    },
+    "win11": {
+        "bg": "#f3f3f3",          # Fluent mica light
+        "entry": "#ffffff",
+        "fg": "#1a1a1a",
+        "log": "#fbfbfb",
+        "log_fg": "#242424",
+        "accent": "#0067c0",      # Win11 blue
+        "hilite": "#cde4f7",
+        "disabled": "#8a8a8a",
+        "hover": "#ebebeb",
+        "odd": "#fafafa",
+        "tree": "#ffffff",
+        "expired": "#c42b1c",
+        "warn": "#9d5d00",
+        "aero_top": "#ffffff", "aero_bot": "#f2f5f9",
+        "glass_hi": "#6ea6dc", "glass_lo": "#0067c0",
+        "tab": "#f9f9f9", "head": "#f0f0f0",
+        "btn": "#fbfbfb", "btn_hover": "#f5f8fb", "btn_dis": "#f0f0f0",
+        "card": "#ffffff", "card_bd": "#e5e5e5",
+    },
+    "win11-dark": {
+        "bg": "#202020",          # Fluent mica dark
+        "entry": "#2c2c2c",
+        "fg": "#eaeaea",
+        "log": "#1a1a1a",
+        "log_fg": "#d6d6d6",
+        "accent": "#4cc2ff",      # Win11 dark accent
+        "hilite": "#183a55",
+        "disabled": "#767676",
+        "hover": "#2a2a2a",
+        "odd": "#252525",
+        "tree": "#272727",
+        "expired": "#e76b6b",
+        "warn": "#e0a458",
+        "aero_top": "#272727", "aero_bot": "#1e1e1e",
+        "glass_hi": "#63c8ff", "glass_lo": "#0f6cbd",
+        "tab": "#252525", "head": "#2d2d2d",
+        "btn": "#2d2d2d", "btn_hover": "#333333", "btn_dis": "#262626",
+        "card": "#272727", "card_bd": "#333333",
+    },
+    "linux": {
+        "bg": "#f7f7f7",          # Yaru/Adwaita light with Ubuntu orange
+        "entry": "#ffffff",
+        "fg": "#241f31",
+        "log": "#ffffff",
+        "log_fg": "#242424",
+        "accent": "#e95420",      # Ubuntu orange
+        "hilite": "#f8cfc0",
+        "disabled": "#77767b",
+        "hover": "#ededed",
+        "odd": "#fbfafa",
+        "tree": "#ffffff",
+        "expired": "#c0392b",
+        "warn": "#a05a00",
+        "aero_top": "#fbfaf9", "aero_bot": "#f1efed",
+        "glass_hi": "#f08a5c", "glass_lo": "#c7431a",
+        "tab": "#f2f0ee", "head": "#eae7e5",
+        "btn": "#fdfdfd", "btn_hover": "#f7ece7", "btn_dis": "#f0eeec",
+        "card": "#ffffff", "card_bd": "#dcd8d5",
+    },
+    "linux-dark": {
+        "bg": "#2b292e",          # Yaru dark with the aubergine header
+        "entry": "#3a373d",
+        "fg": "#e8e4ea",
+        "log": "#1c1a1f",
+        "log_fg": "#ddd8e0",
+        "accent": "#e95420",
+        "hilite": "#5c2340",
+        "disabled": "#8b868f",
+        "hover": "#3a373c",
+        "odd": "#2e2c31",
+        "tree": "#333137",
+        "expired": "#e05a5a",
+        "warn": "#d9a04c",
+        "aero_top": "#45102f", "aero_bot": "#300a24",
+        "glass_hi": "#f07850", "glass_lo": "#b23c17",
+        "tab": "#343138", "head": "#3a373d",
+        "btn": "#3a373d", "btn_hover": "#463d44", "btn_dis": "#2e2c31",
+        "card": "#323036", "card_bd": "#4a444e",
+    },
     "dark": {
         "bg": "#1c1c1c",
         "entry": "#2a2a2a",
@@ -231,20 +392,20 @@ _load_accent()
 
 
 def refresh_accents() -> None:
-    for btn in ACCENT_BUTTONS:
+    for cb in ACCENT_BUTTONS:
         try:
-            key = btn._suq_accent_key
+            key = cb._suq_accent_key
         except AttributeError:
             continue
         try:
-            btn.configure(text=("• " if key == accent_name else "") + key.capitalize())
+            cb.set(key.capitalize())
         except Exception:
             pass
 
 
 def set_accent(key: str) -> None:
     global accent_name
-    if key not in ACCENTS:
+    if key not in ACCENTS and key != "default":
         return
     accent_name = key
     try:
@@ -311,6 +472,8 @@ _TOAST_STYLE = None
 def toast(message: str, kind: str = "ok", seconds: int = 4) -> None:
     """Small fade-in popup in the bottom-right corner. Never blocks."""
     MINI["status_text"] = message
+    if kind == "fail":
+        log_error("message", message)
     try:
         import tkinter as tk
         from tkinter import ttk
@@ -740,21 +903,337 @@ def configure_tree_tags(tree) -> None:
         tree.tag_configure(f"{base}-warn", background=bg, foreground=T("warn"))
 
 
+def _mix(c1: str, c2: str, t: float) -> str:
+    """Blend two #rrggbb colors; t=0 -> c1, t=1 -> c2."""
+    try:
+        a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+        b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+        return "#%02x%02x%02x" % tuple(int(x + (y - x) * t) for x, y in zip(a, b))
+    except Exception:
+        return c1
+
+
+def _style_vista(style) -> None:
+    """Windows Vista / Aero glass: works for Aero light AND Aero Midnight."""
+    bg, fg, accent, entry = T("bg"), T("fg"), T("accent"), T("entry")
+    btn, btn_hover, btn_dis = T("btn"), T("btn_hover"), T("btn_dis")
+    style.configure(".", background=bg, foreground=fg, fieldbackground=entry,
+                    borderwidth=0, relief="flat")
+    style.configure("TLabel", background=bg, foreground=fg, font=("Segoe UI", 11))
+    # glossy buttons: glass body, blue glow on hover, solid blue when pressed
+    style.configure("TButton", font=("Segoe UI", 11), padding=(10, 6),
+                    background=btn, foreground=fg, borderwidth=1, relief="groove")
+    style.map("TButton",
+              background=[("disabled", btn_dis), ("active", btn_hover), ("pressed", accent)],
+              foreground=[("disabled", T("disabled")), ("active", fg), ("pressed", "#ffffff")],
+              bordercolor=[("active", accent)])
+    style.configure("TEntry", fieldbackground=entry, foreground=fg, relief="groove", borderwidth=1)
+    style.configure("Accent.TButton", font=("Segoe UI", 10), padding=(10, 5),
+                    background=btn, foreground=fg)
+    style.map("Accent.TButton",
+              background=[("active", btn_hover), ("pressed", accent)],
+              foreground=[("pressed", "#ffffff")])
+    style.configure("Theme.TButton", font=("Segoe UI", 12, "bold"), padding=(16, 8),
+                    background=accent, foreground="#ffffff")
+    style.map("Theme.TButton",
+              background=[("active", _mix(accent, "#ffffff", 0.25)), ("pressed", accent)],
+              foreground=[("active", "#ffffff")])
+    # Aero tabs: glass strip, selected tab glows blue
+    style.configure("TNotebook", background=bg, borderwidth=0)
+    style.configure("TNotebook.Tab", background=T("tab"), foreground=fg,
+                    padding=(16, 7), borderwidth=1)
+    style.map("TNotebook.Tab",
+              background=[("selected", accent), ("active", _mix(accent, T("tab"), 0.55))],
+              foreground=[("selected", "#ffffff")],
+              bordercolor=[("selected", accent)])
+    # glossy Vista progress bar (canvas-drawn by _vista_bar where available)
+    style.configure("Horizontal.TProgressbar", troughcolor=_mix(bg, accent, 0.25),
+                    background=accent, borderwidth=0, lightcolor=accent, darkcolor=accent)
+    style.configure("Treeview", background=T("tree"), foreground=fg,
+                    fieldbackground=T("tree"), rowheight=24, borderwidth=1)
+    style.configure("Treeview.Heading", background=T("head"), foreground=fg,
+                    font=("Segoe UI", 10, "bold"))
+    style.map("Treeview", background=[("selected", accent)], foreground=[("selected", "#ffffff")])
+    style.configure("Dark.TCombobox", fieldbackground=entry, background=entry,
+                    foreground=fg, arrowcolor=fg)
+    style.map("Dark.TCombobox",
+              fieldbackground=[("readonly", entry)],
+              foreground=[("readonly", fg)],
+              background=[("readonly", entry)],
+              selectbackground=[("readonly", accent)],
+              selectforeground=[("readonly", "#ffffff")])
+    # odd-row striping for lists stays visible in both Aero themes
+    for tag, col in (("odd", T("odd")), ("expired", T("expired")), ("warn", T("warn"))):
+        try:
+            style.configure(tag, background=col)
+        except Exception:
+            pass
+
+
+def _style_xp(style) -> None:
+    """Windows XP Luna: beige body, Tahoma, raised borders, solid blue selection."""
+    bg, fg, accent, entry = T("bg"), T("fg"), T("accent"), T("entry")
+    btn, btn_hover, btn_dis = T("btn"), T("btn_hover"), T("btn_dis")
+    style.configure(".", background=bg, foreground=fg, fieldbackground=entry,
+                    borderwidth=1, relief="raised")
+    style.configure("TLabel", background=bg, foreground=fg, font=("Tahoma", 9))
+    # XP buttons: beige with a raised edge, blue when pressed
+    style.configure("TButton", font=("Tahoma", 9), padding=(10, 4),
+                    background=btn, foreground=fg, relief="raised", borderwidth=1)
+    style.map("TButton",
+              background=[("disabled", btn_dis), ("active", btn_hover), ("pressed", accent)],
+              foreground=[("disabled", T("disabled")), ("pressed", "#ffffff")],
+              bordercolor=[("pressed", "#003c9e"), ("active", accent)])
+    style.configure("TEntry", fieldbackground=entry, foreground=fg,
+                    relief="sunken", borderwidth=1)
+    style.configure("Accent.TButton", font=("Tahoma", 9), padding=(8, 4),
+                    background=btn, foreground=fg, relief="raised", borderwidth=1)
+    style.map("Accent.TButton",
+              background=[("active", btn_hover), ("pressed", accent)],
+              foreground=[("pressed", "#ffffff")])
+    style.configure("Theme.TButton", font=("Tahoma", 10, "bold"), padding=(14, 6),
+                    background=accent, foreground="#ffffff")
+    style.map("Theme.TButton",
+              background=[("active", _mix(accent, "#ffffff", 0.2)), ("pressed", accent)],
+              foreground=[("active", "#ffffff")])
+    # Luna notebook tabs: beige strip, selected tab solid Luna blue
+    style.configure("TNotebook", background=bg, borderwidth=0)
+    style.configure("TNotebook.Tab", background=T("tab"), foreground=fg,
+                    padding=(14, 5), borderwidth=1, relief="raised")
+    style.map("TNotebook.Tab",
+              background=[("selected", accent), ("active", btn_hover)],
+              foreground=[("selected", "#ffffff"), ("active", fg)],
+              bordercolor=[("selected", accent)])
+    style.configure("Horizontal.TProgressbar", troughcolor=_mix(bg, "#7ba7e0", 0.35),
+                    background=accent, borderwidth=1, lightcolor=accent, darkcolor=accent,
+                    relief="sunken")
+    style.configure("Treeview", background=T("tree"), foreground=fg,
+                    fieldbackground=T("tree"), rowheight=22, borderwidth=1, relief="sunken")
+    style.configure("Treeview.Heading", background=T("head"), foreground=fg,
+                    font=("Tahoma", 9, "bold"), relief="raised")
+    style.map("Treeview", background=[("selected", accent)], foreground=[("selected", "#ffffff")])
+    style.configure("Dark.TCombobox", fieldbackground=entry, background=entry,
+                    foreground=fg, arrowcolor=fg)
+    style.map("Dark.TCombobox",
+              fieldbackground=[("readonly", entry)],
+              foreground=[("readonly", fg)],
+              background=[("readonly", entry)],
+              selectbackground=[("readonly", accent)],
+              selectforeground=[("readonly", "#ffffff")])
+    for tag, col in (("odd", T("odd")), ("expired", T("expired")), ("warn", T("warn"))):
+        try:
+            style.configure(tag, background=col)
+        except Exception:
+            pass
+
+
+def _style_win11(style) -> None:
+    """Windows 11 Fluent: flat, light, hairline borders, one calm accent blue."""
+    bg, fg, accent, entry = T("bg"), T("fg"), T("accent"), T("entry")
+    btn, btn_hover, btn_dis = T("btn"), T("btn_hover"), T("btn_dis")
+    style.configure(".", background=bg, foreground=fg, fieldbackground=entry,
+                    borderwidth=0, relief="flat")
+    style.configure("TLabel", background=bg, foreground=fg, font=("Segoe UI", 10))
+    # control buttons: near-white with a hairline border (the Fluent reveal look)
+    style.configure("TButton", font=("Segoe UI", 10), padding=(12, 6),
+                    background=btn, foreground=fg, borderwidth=1, relief="solid")
+    style.map("TButton",
+              background=[("disabled", btn_dis), ("active", btn_hover),
+                          ("pressed", _mix(accent, bg, 0.25))],
+              foreground=[("disabled", T("disabled")), ("pressed", fg)],
+              bordercolor=[("active", T("card_bd"))])
+    style.configure("TEntry", fieldbackground=entry, foreground=fg,
+                    relief="solid", borderwidth=1, bordercolor=T("card_bd"))
+    style.configure("Accent.TButton", font=("Segoe UI", 10), padding=(10, 5),
+                    background=btn, foreground=fg, relief="solid", borderwidth=1)
+    style.map("Accent.TButton",
+              background=[("active", btn_hover), ("pressed", _mix(accent, bg, 0.25))],
+              foreground=[("active", fg), ("pressed", fg)])
+    style.configure("Theme.TButton", font=("Segoe UI", 11, "bold"), padding=(16, 8),
+                    background=accent, foreground="#ffffff")
+    style.map("Theme.TButton",
+              background=[("active", _mix(accent, "#ffffff", 0.15)), ("pressed", accent)],
+              foreground=[("active", "#ffffff")])
+    # Win11 tabs: same surface; the selected tab turns white with accent text
+    style.configure("TNotebook", background=bg, borderwidth=0)
+    style.configure("TNotebook.Tab", background=T("tab"), foreground=fg,
+                    padding=(16, 8), borderwidth=1, relief="flat")
+    style.map("TNotebook.Tab",
+              background=[("selected", T("card")), ("active", T("hover"))],
+              foreground=[("selected", accent), ("active", fg)],
+              bordercolor=[("selected", accent)])
+    style.configure("Horizontal.TProgressbar", troughcolor=_mix(bg, "#8a8a8a", 0.35),
+                    background=accent, borderwidth=0, lightcolor=accent, darkcolor=accent)
+    style.configure("Treeview", background=T("tree"), foreground=fg,
+                    fieldbackground=T("tree"), rowheight=26, borderwidth=1, relief="solid")
+    style.configure("Treeview.Heading", background=T("head"), foreground=fg,
+                    font=("Segoe UI", 10, "bold"))
+    style.map("Treeview", background=[("selected", T("hilite"))], foreground=[("selected", fg)])
+    style.configure("Dark.TCombobox", fieldbackground=entry, background=entry,
+                    foreground=fg, arrowcolor=fg)
+    style.map("Dark.TCombobox",
+              fieldbackground=[("readonly", entry)],
+              foreground=[("readonly", fg)],
+              background=[("readonly", entry)],
+              selectbackground=[("readonly", T("hilite"))],
+              selectforeground=[("readonly", fg)])
+    for tag, col in (("odd", T("odd")), ("expired", T("expired")), ("warn", T("warn"))):
+        try:
+            style.configure(tag, background=col)
+        except Exception:
+            pass
+
+
+def _style_flat(style, font_name: str, font_size: int = 10) -> None:
+    """Shared modern flat look for macOS / Linux: hairline borders, solid
+    accent selection, calm surfaces. Colors come entirely from the palette."""
+    bg, fg, accent, entry = T("bg"), T("fg"), T("accent"), T("entry")
+    btn, btn_hover, btn_dis = T("btn"), T("btn_hover"), T("btn_dis")
+    bd = T("card_bd")
+    style.configure(".", background=bg, foreground=fg, fieldbackground=entry,
+                    borderwidth=0, relief="flat")
+    style.configure("TLabel", background=bg, foreground=fg, font=(font_name, font_size))
+    style.configure("TButton", font=(font_name, font_size), padding=(12, 6),
+                    background=btn, foreground=fg, borderwidth=1, relief="solid")
+    style.map("TButton",
+              background=[("disabled", btn_dis), ("active", btn_hover),
+                          ("pressed", _mix(accent, bg, 0.3))],
+              foreground=[("disabled", T("disabled")), ("pressed", fg)],
+              bordercolor=[("active", bd)])
+    style.configure("TEntry", fieldbackground=entry, foreground=fg,
+                    relief="solid", borderwidth=1, bordercolor=bd)
+    style.configure("Accent.TButton", font=(font_name, font_size), padding=(10, 5),
+                    background=btn, foreground=fg, relief="solid", borderwidth=1)
+    style.map("Accent.TButton",
+              background=[("active", btn_hover), ("pressed", _mix(accent, bg, 0.3))],
+              foreground=[("active", fg), ("pressed", fg)])
+    style.configure("Theme.TButton", font=(font_name, font_size + 1, "bold"), padding=(16, 8),
+                    background=accent, foreground="#ffffff")
+    style.map("Theme.TButton",
+              background=[("active", _mix(accent, "#ffffff", 0.15)), ("pressed", accent)],
+              foreground=[("active", "#ffffff")])
+    style.configure("TNotebook", background=bg, borderwidth=0)
+    style.configure("TNotebook.Tab", background=T("tab"), foreground=fg,
+                    padding=(16, 8), borderwidth=1, relief="flat")
+    style.map("TNotebook.Tab",
+              background=[("selected", T("card")), ("active", T("hover"))],
+              foreground=[("selected", accent), ("active", fg)],
+              bordercolor=[("selected", accent)])
+    style.configure("Horizontal.TProgressbar", troughcolor=_mix(bg, T("disabled"), 0.3),
+                    background=accent, borderwidth=0, lightcolor=accent, darkcolor=accent)
+    style.configure("Treeview", background=T("tree"), foreground=fg,
+                    fieldbackground=T("tree"), rowheight=26, borderwidth=1, relief="solid")
+    style.configure("Treeview.Heading", background=T("head"), foreground=fg,
+                    font=(font_name, font_size, "bold"))
+    style.map("Treeview", background=[("selected", accent)], foreground=[("selected", "#ffffff")])
+    style.configure("Dark.TCombobox", fieldbackground=entry, background=entry,
+                    foreground=fg, arrowcolor=fg)
+    style.map("Dark.TCombobox",
+              fieldbackground=[("readonly", entry)],
+              foreground=[("readonly", fg)],
+              background=[("readonly", entry)],
+              selectbackground=[("readonly", accent)],
+              selectforeground=[("readonly", "#ffffff")])
+    for tag, col in (("odd", T("odd")), ("expired", T("expired")), ("warn", T("warn"))):
+        try:
+            style.configure(tag, background=col)
+        except Exception:
+            pass
+
+
+def _vista_bar(bar) -> None:
+    """Paint a glossy Vista-style glass bar over a ttk.Progressbar (optional eye candy)."""
+    try:
+        import tkinter as tk
+        cv = tk.Canvas(bar, highlightthickness=0, bd=0)
+        cv.place(x=0, y=0, relwidth=1, relheight=1)
+
+        def _rrect(x0, y0, x1, y1, r, **kw):
+            """Rounded rectangle on the canvas."""
+            r = max(1, min(r, (x1 - x0) // 2, (y1 - y0) // 2))
+            pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+                   x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+            return cv.create_polygon(pts, smooth=True, **kw)
+
+        def paint(_e=None) -> None:
+            cv.delete("all")
+            w = max(cv.winfo_width(), 2)
+            h = max(cv.winfo_height(), 2)
+            try:
+                pct = float(bar["value"]) / max(float(bar["maximum"]), 1)
+            except Exception:
+                pct = 0
+            pct = min(max(pct, 0.0), 1.0)
+            bgc = T("entry")
+            fam = _family(theme_name)
+            if fam == "xp":
+                # XP Luna bar: square, glossy blue fill, lighter top half
+                cv.create_rectangle(0, 0, w, h, fill=_mix(bgc, "#7ba7e0", 0.35), outline="")
+                fw = int(w * pct)
+                if fw > 2:
+                    a = T("accent")
+                    cv.create_rectangle(0, 0, fw, h, fill=a, outline="")
+                    cv.create_rectangle(1, 1, fw - 1, max(2, h // 2),
+                                        fill=T("glass_hi"), outline="")
+                return
+            if fam == "win11":
+                # Win11 bar: flat accent, tiny corner radius, no gloss
+                r = min(3, h // 2)
+                _rrect(0, 0, w, h, r, fill=_mix(bgc, T("disabled"), 0.22), outline="")
+                fw = int(w * pct)
+                if fw > 2:
+                    _rrect(0, 0, fw, h, r, fill=T("accent"), outline="")
+                return
+            if fam == "linux":
+                # GNOME/Yaru bar: medium rounding, solid fill
+                r = min(6, h // 2)
+                _rrect(0, 0, w, h, r, fill=_mix(bgc, T("disabled"), 0.25), outline="")
+                fw = int(w * pct)
+                if fw > 2:
+                    _rrect(0, 0, fw, h, r, fill=T("accent"), outline="")
+                return
+            _rrect(0, 0, w, h, h // 2, fill=bgc, outline="")
+            fw = int(w * pct)
+            if fw > 2:
+                a = T("accent")
+                hi = T("glass_hi") if "glass_hi" in THEMES[theme_name] else _mix(a, "#ffffff", 0.45)
+                # rounded glass bar: body + lighter top half + soft highlight
+                _rrect(0, 0, fw, h, min(h // 2, fw // 2), fill=a, outline="")
+                _rrect(1, 1, fw - 1, h // 2 + 1, max(1, h // 4), fill=hi, outline="")
+                _rrect(2, 1, max(3, fw - 2), max(2, h // 4), 1,
+                       fill=_mix(hi, "#ffffff", 0.55), outline="")
+        bar.bind("<Configure>", paint)
+        bar._vista_paint = paint  # keep a ref so it is not garbage collected
+        cv.bind("<Configure>", lambda e: paint())
+        paint()
+    except Exception:
+        pass
+
+
 def T(key: str) -> str:
-    """Color for the current theme (accent follows the user's accent choice)."""
+    """Color for the current theme (accent follows the user's accent choice).
+    Never raises: unknown keys fall back to the Aero defaults."""
     if key == "accent" and accent_name in ACCENTS:
         return ACCENTS[accent_name]
-    return THEMES[theme_name][key]
+    try:
+        return THEMES[theme_name][key]
+    except KeyError:
+        return THEMES["vista"].get(key, THEMES["vista-dark"].get(key, "#888888"))
 
 
 def _load_theme() -> None:
     global theme_name
+    theme_name = "vista"  # default: Aero light
     try:
         saved = (APP_DIR / ".theme.txt").read_text(encoding="utf-8").strip().lower()
     except OSError:
         return
-    if saved in THEMES:
-        theme_name = saved
+    # map any old/foreign theme onto the Aero pair so the header never crashes
+    theme_name = {"dark": "vista-dark", "light": "vista"}.get(saved, saved)
+    if theme_name not in THEMES:
+        # fall back to the family (e.g. an old name), else Vista Aero
+        fam = saved[:-5] if saved.endswith("-dark") else saved
+        theme_name = fam if fam in THEMES else "vista"
 
 
 _load_theme()
@@ -769,6 +1248,19 @@ def _save_theme() -> None:
 
 def style_theme(style) -> None:
     """Apply the current theme to a ttk.Style."""
+    fam = _family(theme_name)
+    if fam == "vista":
+        _style_vista(style)
+        return
+    if fam == "xp":
+        _style_xp(style)
+        return
+    if fam == "win11":
+        _style_win11(style)
+        return
+    if fam == "linux":
+        _style_flat(style, "Cantarell")  # Tk silently falls back when the font is missing
+        return
     style.configure(".", background=T("bg"), foreground=T("fg"), fieldbackground=T("entry"))
     style.configure("TLabel", background=T("bg"), foreground=T("fg"), font=("Segoe UI", 11))
     style.configure("TButton", font=("Segoe UI", 11), padding=6, background=T("entry"), foreground=T("fg"))
@@ -820,6 +1312,117 @@ def style_theme(style) -> None:
     )
 
 
+AERO_PAINTERS: list = []  # header repaints on theme change
+
+
+def _aero_logo(cv, x, y, s) -> None:
+    """Mini blue-S + up/down arrows logo (the app icon) on the glass header."""
+    blue, green, red = T("accent"), "#17a34a", "#8b1a1a"
+    t = max(2, int(s * 0.16))
+    pts = [(x + 0.62 * s, y + 0.14 * s), (x + 0.30 * s, y + 0.14 * s),
+           (x + 0.30 * s, y + 0.40 * s), (x + 0.62 * s, y + 0.62 * s),
+           (x + 0.62 * s, y + 0.86 * s), (x + 0.30 * s, y + 0.86 * s)]
+    cv.create_line(pts, fill=blue, width=t, joinstyle="round", capstyle="round")
+    cv.create_rectangle(x + 0.53 * s, y + 0.10 * s, x + 0.71 * s, y + 0.40 * s, fill=blue, outline="")
+    cv.create_rectangle(x + 0.22 * s, y + 0.62 * s, x + 0.40 * s, y + 0.92 * s, fill=blue, outline="")
+    ax = x + 0.88 * s
+    cv.create_polygon(ax, y + 0.10 * s, ax - 0.13 * s, y + 0.36 * s, ax + 0.13 * s, y + 0.36 * s,
+                      fill=green, outline="")
+    cv.create_rectangle(ax - 0.05 * s, y + 0.36 * s, ax + 0.05 * s, y + 0.54 * s, fill=green, outline="")
+    cv.create_rectangle(ax - 0.05 * s, y + 0.60 * s, ax + 0.05 * s, y + 0.76 * s, fill=red, outline="")
+    cv.create_polygon(ax, y + 0.98 * s, ax - 0.13 * s, y + 0.76 * s, ax + 0.13 * s, y + 0.76 * s,
+                      fill=red, outline="")
+
+
+def add_aero_header(shell, book) -> None:
+    """Vista-style glass gradient band above the tabs, with the app title in
+    Segoe UI Light (the font Vista shipped with) and the app logo."""
+    import tkinter as tk
+    cv = tk.Canvas(shell, height=96, highlightthickness=0, bd=0)
+    cv.pack(fill="x", before=book)
+
+    def paint(_e=None) -> None:
+        cv.delete("all")
+        w = max(cv.winfo_width(), 10)
+        h = 96
+        fam = _family(theme_name)
+        dark = theme_name.endswith("-dark")
+        if fam == "xp":
+            # Luna title bar: saturated blue gradient, white Tahoma title
+            top, bot = T("aero_top"), T("aero_bot")
+            for i in range(h):
+                cv.create_line(0, i, w, i, fill=_mix(top, bot, i / h))
+            cv.create_rectangle(0, h - 3, w, h, fill="#04276b", outline="")
+            # white icon tile so the logo pops on Luna blue
+            cv.create_rectangle(18, 22, 74, 74, fill="#ffffff", outline="#0a3ea8")
+            _aero_logo(cv, 24, 26, 46)
+            cv.create_text(88, 38, anchor="w", text="suq_multitool",
+                           font=("Tahoma", 20, "bold"), fill="#ffffff")
+            cv.create_text(90, 68, anchor="w",
+                           text="Windows XP edition · Luna blue",
+                           font=("Tahoma", 9), fill="#cfe1fa")
+            return
+        if fam == "win11":
+            # Fluent mica: soft vertical gradient, hairline, accent nav pill
+            top, bot = T("aero_top"), T("aero_bot")
+            for i in range(h):
+                cv.create_line(0, i, w, i, fill=_mix(top, bot, i / h))
+            # faint accent wash along the bottom edge, very subtle
+            for i in range(14):
+                col = _mix(T("accent"), bot, 1 - i / 14 * 0.92)
+                col = _mix(col, bot, 0.82)  # keep it whisper-quiet
+                cv.create_line(0, h - 1 - i, w, h - 1 - i, fill=col)
+            cv.create_line(0, h - 1, w, h - 1, fill=T("card_bd"))
+            _aero_logo(cv, 20, 24, 50)
+            cv.create_text(88, 40, anchor="w", text="suq_multitool",
+                           font=("Segoe UI Semibold", 22), fill=T("fg"))
+            cv.create_text(90, 70, anchor="w",
+                           text="Windows 11 edition · Fluent design",
+                           font=("Segoe UI", 9), fill=T("disabled"))
+            cv.create_rectangle(88, 84, 132, 87, fill=T("accent"), outline="")
+            return
+        if fam == "linux":
+            # Yaru: flat header bar, hamburger menu on the right; dark mode
+            # gets the classic Ubuntu aubergine
+            top, bot = T("aero_top"), T("aero_bot")
+            for i in range(h):
+                cv.create_line(0, i, w, i, fill=_mix(top, bot, i / h))
+            cv.create_line(0, h - 1, w, h - 1, fill=T("card_bd"))
+            fg_col = "#f6eff3" if dark else T("fg")
+            sub_col = "#c9a8bd" if dark else T("disabled")
+            _aero_logo(cv, 20, 24, 50)
+            cv.create_text(88, 38, anchor="w", text="suq_multitool",
+                           font=("Cantarell", 17, "bold"), fill=fg_col)
+            cv.create_text(90, 66, anchor="w",
+                           text="Linux edition · Yaru style",
+                           font=("Cantarell", 9), fill=sub_col)
+            cv.create_rectangle(88, 82, 132, 85, fill=T("accent"), outline="")
+            hx = w - 40
+            for yy in (34, 42, 50):
+                cv.create_line(hx, yy, hx + 22, yy, fill=sub_col, width=2)
+            return
+        top, bot = T("aero_top"), T("bg")
+        for i in range(h):
+            cv.create_line(0, i, w, i, fill=_mix(top, bot, i / h))
+        acc = T("accent")
+        # single soft accent line that fades out toward the right edges
+        for i in range(w):
+            fade = min(1.0, abs(i - w / 2) / (w * 0.55)) ** 2  # 0 center -> 1 edges
+            col = _mix(acc, bot, fade * 0.85)
+            cv.create_line(i, h - 3, i, h, fill=col)
+        _aero_logo(cv, 20, 24, 50)
+        cv.create_text(88, 36, anchor="w", text="suq_multitool",
+                       font=("Segoe UI Light", 26), fill=T("fg"))
+        cv.create_text(90, 68, anchor="w",
+                       text="Vista edition · Aero glass",
+                       font=("Segoe UI", 9), fill=T("disabled"))
+
+    AERO_PAINTERS.clear()
+    AERO_PAINTERS.append(paint)
+    cv.bind("<Configure>", paint)
+    paint()
+
+
 def retint(root) -> None:
     """Push the current theme into every widget that is already on screen."""
     try:
@@ -828,11 +1431,18 @@ def retint(root) -> None:
         style_theme(ttk.Style(root))
     except Exception:
         pass
+    for painter in list(AERO_PAINTERS):
+        try:
+            painter()
+        except Exception:
+            pass
 
     def walk(w) -> None:
         try:
             cls = w.winfo_class()
-            if cls in ("Tk", "Toplevel", "Frame"):
+            if getattr(w, "_suq_card", False):
+                pass  # the card keeps its own surface color from the theme
+            elif cls in ("Tk", "Toplevel", "Frame"):
                 w.configure(bg=T("bg"))
             elif cls == "Text":
                 w.configure(bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
@@ -884,24 +1494,104 @@ def fit_window(root, min_w: int, min_h: int) -> None:
     root.minsize(min(min_w, w), min(min_h, h))
 
 
+# Five editions, each with a light and a dark variant ("<fam>" / "<fam>-dark").
+FAMILIES = ["vista", "xp", "win11", "linux"]
+FAMILY_NICE = {"vista": "Vista Aero", "xp": "Windows XP", "win11": "Windows 11",
+               "linux": "Linux"}
+FAMILY_ICONS = {"vista": "✨", "xp": "🪟", "win11": "⊞", "linux": "🐧"}
+THEME_VARRADIOS: list = []  # Settings-tab edition radio StringVars, synced by set_theme
+MODE_SWITCHES: list = []    # canvas dark-mode switches, repainted by set_theme
+
+
+def _family(name: str) -> str:
+    """'win11-dark' -> 'win11'; anything else passes through."""
+    return name[:-5] if name.endswith("-dark") else name
+
+
+def app_window_title() -> str:
+    nice = "Aero Midnight" if theme_name == "vista-dark" else \
+        FAMILY_NICE.get(_family(theme_name), theme_name)
+    return f"suq_multitool {APP_VERSION} — {nice}"
+
+
 def theme_button_text() -> str:
-    return "☀  Light mode" if theme_name == "dark" else "🌙  Dark mode"
+    """Label for the cycle button: shows the NEXT edition it will switch to."""
+    fam = _family(theme_name)
+    try:
+        i = FAMILIES.index(fam)
+    except ValueError:
+        nxt = FAMILIES[0]
+    else:
+        nxt = FAMILIES[(i + 1) % len(FAMILIES)]
+    return f"{FAMILY_ICONS[nxt]}  {FAMILY_NICE[nxt]}"
+
+
+def mode_button_text() -> str:
+    return "☀  Light mode" if theme_name.endswith("-dark") else "🌙  Dark mode"
+
+
+def add_mode_switch(parent) -> "tk.Frame":
+    """A sliding pill switch for dark mode, macOS-style."""
+    import tkinter as tk
+
+    frm = tk.Frame(parent)
+    cv = tk.Canvas(frm, width=54, height=26, highlightthickness=0, bd=0, cursor="hand2")
+    cv.pack(side="left", padx=(0, 8))
+
+    def paint(_e=None) -> None:
+        cv.delete("all")
+        cv.configure(bg=T("bg"))
+        on = theme_name.endswith("-dark")
+        w, h, r = 54, 26, 13
+        # track
+        pts = [r, 1, w - r, 1, w, 1, w, h - 1, w - r, h - 1, r, h - 1,
+               0, h - 1, 0, 1, r, 1]
+        track = T("accent") if on else _mix(T("entry"), T("disabled"), 0.55)
+        cv.create_polygon(pts, smooth=True, fill=track, outline="")
+        # knob slides left (light) / right (dark)
+        kx = w - 14 if on else 14
+        cv.create_oval(kx - 9, 4, kx + 9, 22, fill="#ffffff",
+                       outline=_mix(track, "#000000", 0.15))
+        # the label next to the switch shows the current mode
+        try:
+            lbl.configure(text="Dark" if on else "Light",
+                          bg=T("bg"), fg=T("fg"))
+        except Exception:
+            pass
+
+    cv._suq_paint = paint  # kept so set_theme can repaint it
+    cv.bind("<Button-1>", lambda e: toggle_mode())
+    cv.bind("<Configure>", paint)
+    MODE_SWITCHES.append(cv)
+    lbl = tk.Label(frm, text="Light", bg=T("bg"), fg=T("fg"))
+    lbl.pack(side="left")
+    cv._suq_lbl = lbl
+    paint()
+    return frm
 
 
 def add_theme_toggle(parent):
-    """Make a button that switches theme. The caller packs or grids it."""
-    from tkinter import ttk
+    """Frame with just the dark-mode switch; theme selection happens in
+    the Themes dropdown."""
+    import tkinter as tk
 
-    btn = ttk.Button(parent, text=theme_button_text(), style="Theme.TButton", command=toggle_theme)
-    THEME_BUTTONS.append(btn)
-    return btn
+    frm = tk.Frame(parent)
+    add_mode_switch(frm).pack(side="left")
+    return frm
 
 
-def toggle_theme() -> None:
+def set_theme(name: str) -> None:
+    """Switch to a theme by name and repaint everything already on screen."""
     global theme_name
-    theme_name = "light" if theme_name == "dark" else "dark"
+    if name not in THEMES:
+        return
+    theme_name = name
     _save_theme()
     if APP_ROOT is not None:
+        try:
+            APP_ROOT.title(app_window_title())
+        except Exception:
+            pass
         retint(APP_ROOT)
     label = theme_button_text()
     for btn in THEME_BUTTONS:
@@ -909,11 +1599,93 @@ def toggle_theme() -> None:
             btn.configure(text=label)
         except Exception:
             pass
+    for sw in MODE_SWITCHES:
+        try:
+            sw._suq_paint()
+        except Exception:
+            pass
+    nice = FAMILY_NICE.get(_family(theme_name), _family(theme_name))
+    for var in THEME_VARRADIOS:
+        try:
+            var.set(nice)
+        except Exception:
+            pass
     for var, prefix in THEME_LABELS:
         try:
             var.set(prefix + theme_name)
         except Exception:
             pass
+
+
+def toggle_theme() -> None:
+    """Cycle themes (Vista -> XP -> Win11 -> Linux), keeping the
+    current light/dark mode."""
+    fam = _family(theme_name)
+    dark = theme_name.endswith("-dark")
+    try:
+        i = FAMILIES.index(fam)
+    except ValueError:
+        i = 0
+    nxt = FAMILIES[(i + 1) % len(FAMILIES)]
+    set_theme(nxt + ("-dark" if dark else ""))
+
+
+def toggle_mode() -> None:
+    """Flip the current edition between its light and dark variant."""
+    fam = _family(theme_name)
+    if theme_name.endswith("-dark"):
+        set_theme(fam)
+    else:
+        set_theme(fam + "-dark")
+
+
+# --- error log ----------------------------------------------------------------
+
+ERROR_LOG: list = []  # (timestamp, source, message, traceback)
+
+
+def log_error(source: str, message: str = "") -> None:
+    """Record an error for the export button in Settings. Never raises."""
+    try:
+        import traceback
+        tb = "".join(traceback.format_exception(*sys.exc_info())).strip()
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        ERROR_LOG.append((stamp, source, str(message), tb))
+    except Exception:
+        pass
+
+
+def export_error_log() -> None:
+    """Save everything captured in ERROR_LOG to a text file."""
+    from tkinter import filedialog, messagebox
+
+    if APP_ROOT is None:
+        return
+    path = filedialog.asksaveasfilename(
+        parent=APP_ROOT,
+        title="Export error log",
+        defaultextension=".txt",
+        initialfile="suq_multitool_errorlog.txt",
+        filetypes=[("Text file", "*.txt"), ("All files", "*.*")])
+    if not path:
+        return
+    try:
+        lines = ["suq_multitool error log", f"Exported: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+                 f"Version: {APP_VERSION}", "=" * 70]
+        if not ERROR_LOG:
+            lines.append("")
+            lines.append("No errors recorded during this run.")
+        for stamp, source, msg, tb in ERROR_LOG:
+            lines += ["", f"[{stamp}]  {source}", msg]
+            if tb:
+                lines += [tb]
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+    except Exception as exc:
+        toast(f"Could not write the log: {exc}", "fail")
+        return
+    toast(f"Error log exported ({len(ERROR_LOG)} error{'s' if len(ERROR_LOG) != 1 else ''})",
+          "ok")
 
 
 # --- crypto (pycryptodome preferred, cryptography as fallback) ---------------
@@ -2212,6 +2984,7 @@ def launch_gui(parent=None) -> None:
     q_btns.grid(row=0, column=1, sticky="ns", padx=(6, 0))
 
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    _vista_bar(bar)
     bar.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(4, 2))
     ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=7, column=0, columnspan=3, sticky="w")
     ttk.Label(frm, textvariable=status_var).grid(row=8, column=0, columnspan=3, sticky="w")
@@ -3037,6 +3810,7 @@ def build_upload(parent) -> None:
     ttk.Label(opt, text="Light = low RAM, 50 MB/s = 6 connections").pack(side="left", padx=(8, 0))
 
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    _vista_bar(bar)
     bar.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(6, 2))
     ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
     log = tk.Text(
@@ -3360,6 +4134,7 @@ def build_mega(parent) -> None:
     log.grid(row=2, column=0, columnspan=3, sticky="nsew", pady=8)
     frm.rowconfigure(2, weight=1)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    _vista_bar(bar)
     bar.grid(row=3, column=0, columnspan=3, sticky="ew")
     ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=4, column=0, columnspan=3, sticky="w")
     ttk.Label(frm, textvariable=status_var).grid(row=5, column=0, columnspan=3, sticky="w")
@@ -3542,6 +4317,7 @@ def build_archive(parent) -> None:
     log.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=8)
     frm.rowconfigure(3, weight=1)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    _vista_bar(bar)
     bar.grid(row=4, column=0, columnspan=3, sticky="ew")
     ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=5, column=0, columnspan=3, sticky="w")
     ttk.Label(frm, textvariable=status_var).grid(row=6, column=0, columnspan=3, sticky="w")
@@ -3990,6 +4766,7 @@ def build_gofile(parent) -> None:
     log.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=8)
     frm.rowconfigure(4, weight=1)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    _vista_bar(bar)
     bar.grid(row=5, column=0, columnspan=3, sticky="ew")
     ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=6, column=0, columnspan=3, sticky="w")
     ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
@@ -4786,6 +5563,7 @@ def resume_scan_dialog(parent) -> None:
         log.see("end")
 
     bar = ttk.Progressbar(box, mode="determinate")
+    _vista_bar(bar)
     bar.pack(fill="x", pady=(8, 0))
 
     def run() -> None:
@@ -5658,41 +6436,72 @@ def build_settings(parent) -> None:
     ttk.Label(frm, text="Appearance", font=("Segoe UI", 13, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 10))
     add_theme_toggle(frm).grid(row=1, column=0, sticky="w")
 
-    ttk.Label(frm, text="Accent color").grid(row=2, column=0, sticky="w", pady=(16, 4))
-    acc_row = ttk.Frame(frm)
-    acc_row.grid(row=3, column=0, sticky="w")
-    for i, key in enumerate(ACCENTS):
-        btn = ttk.Button(acc_row, text=("• " if key == accent_name else "") + key.capitalize(),
-                         style="Accent.TButton", command=lambda k=key: set_accent(k))
-        btn._suq_accent_key = key
-        btn.grid(row=0, column=i, padx=2)
-        ACCENT_BUTTONS.append(btn)
+    ttk.Label(frm, text="Themes").grid(row=2, column=0, sticky="w", pady=(16, 4))
+    theme_sel = tk.StringVar(value=FAMILY_NICE.get(_family(theme_name), _family(theme_name)))
+    THEME_VARRADIOS.append(theme_sel)
+    nice_names = [FAMILY_NICE[k] for k in FAMILIES]
+    key_by_nice = {FAMILY_NICE[k]: k for k in FAMILIES}
+    theme_cb = ttk.Combobox(frm, textvariable=theme_sel, values=nice_names,
+                            state="readonly", width=24, style="Dark.TCombobox")
+    theme_cb.grid(row=3, column=0, sticky="w")
+
+    def on_edition(_e=None) -> None:
+        key = key_by_nice.get(theme_cb.get())
+        if key:
+            set_theme(key + ("-dark" if theme_name.endswith("-dark") else ""))
+
+    theme_cb.bind("<<ComboboxSelected>>", on_edition)
+
+    ttk.Label(frm, text="Accent color").grid(row=4, column=0, sticky="w", pady=(16, 4))
+    acc_sel = tk.StringVar(value=accent_name.capitalize())
+    acc_names = ["Default"] + [k.capitalize() for k in ACCENTS]
+    acc_cb = ttk.Combobox(frm, textvariable=acc_sel, values=acc_names,
+                          state="readonly", width=24, style="Dark.TCombobox")
+    acc_cb.grid(row=5, column=0, sticky="w")
+    acc_cb._suq_accent_key = accent_name  # kept for refresh_accents
+
+    def on_accent(_e=None) -> None:
+        name = acc_cb.get()
+        set_accent("default" if name == "Default" else name.lower())
+
+    acc_cb.bind("<<ComboboxSelected>>", on_accent)
+    acc_cb._suq_var = acc_sel  # keep the StringVar alive or the combo blanks
+    ACCENT_BUTTONS.append(acc_cb)
 
     cur_var = tk.StringVar(value=f"Current theme: {theme_name}")
     THEME_LABELS.append((cur_var, "Current theme: "))
-    ttk.Label(frm, textvariable=cur_var).grid(row=4, column=0, sticky="w", pady=(14, 0))
+    ttk.Label(frm, textvariable=cur_var).grid(row=6, column=0, sticky="w", pady=(14, 0))
     ttk.Label(
         frm, foreground=T("disabled"), font=("Segoe UI", 9),
         text="Theme and accent apply to every tab instantly and are remembered between runs.",
-    ).grid(row=5, column=0, sticky="w", pady=(4, 0))
+    ).grid(row=7, column=0, sticky="w", pady=(4, 0))
 
-    ttk.Label(frm, text="Behaviour", font=("Segoe UI", 13, "bold")).grid(row=6, column=0, sticky="w", pady=(18, 4))
+    ttk.Label(frm, text="Behaviour", font=("Segoe UI", 13, "bold")).grid(row=8, column=0, sticky="w", pady=(18, 4))
     sg = tk.BooleanVar(value=load_settings().get("sleep_guard", True))
     ttk.Checkbutton(frm, text="Keep the PC awake while transfers run", variable=sg,
-                    command=lambda: save_setting("sleep_guard", sg.get())).grid(row=7, column=0, sticky="w")
+                    command=lambda: save_setting("sleep_guard", sg.get())).grid(row=9, column=0, sticky="w")
     ct = tk.BooleanVar(value=load_settings().get("close_to_tray", False))
     ttk.Checkbutton(frm, text="Close button minimises to the tray instead of quitting", variable=ct,
-                    command=lambda: save_setting("close_to_tray", ct.get())).grid(row=8, column=0, sticky="w")
+                    command=lambda: save_setting("close_to_tray", ct.get())).grid(row=10, column=0, sticky="w")
     sr = tk.BooleanVar(value=load_settings().get("session_report", True))
     ttk.Checkbutton(frm, text="Show a session report when closing", variable=sr,
-                    command=lambda: save_setting("session_report", sr.get())).grid(row=9, column=0, sticky="w")
+                    command=lambda: save_setting("session_report", sr.get())).grid(row=11, column=0, sticky="w")
 
-    ttk.Label(frm, text="Updates", font=("Segoe UI", 13, "bold")).grid(row=10, column=0, sticky="w", pady=(18, 4))
-    ttk.Label(frm, text=f"Version {APP_VERSION}").grid(row=11, column=0, sticky="w")
+    ttk.Label(frm, text="Support", font=("Segoe UI", 13, "bold")).grid(row=12, column=0, sticky="w", pady=(18, 4))
+    err_btn = ttk.Button(frm, text="Export error log",
+                         command=lambda: export_error_log())
+    err_btn.grid(row=13, column=0, sticky="w")
+    err_note = ttk.Label(
+        frm, foreground=T("disabled"), font=("Segoe UI", 9),
+        text="Saves any errors the app ran into this session to a text file.")
+    err_note.grid(row=14, column=0, sticky="w")
+
+    ttk.Label(frm, text="Updates", font=("Segoe UI", 13, "bold")).grid(row=16, column=0, sticky="w", pady=(18, 4))
+    ttk.Label(frm, text=f"Version {APP_VERSION}").grid(row=17, column=0, sticky="w")
     upd_status = tk.StringVar(value="Checking for updates...")
-    ttk.Label(frm, textvariable=upd_status, foreground=T("disabled")).grid(row=12, column=0, sticky="w")
+    ttk.Label(frm, textvariable=upd_status, foreground=T("disabled")).grid(row=18, column=0, sticky="w")
     upd_btn = ttk.Button(frm, text="Update now", command=lambda: on_click_update())  # defined below
-    upd_btn.grid(row=13, column=0, sticky="w", pady=(6, 0))
+    upd_btn.grid(row=19, column=0, sticky="w", pady=(6, 0))
 
     def on_update_now() -> None:
         if not UPDATE.get("checked") or not UPDATE.get("ok"):
@@ -5775,8 +6584,21 @@ def launch_app() -> None:
 
     root = tk.Tk()
     APP_ROOT = root
-    root.title("suq_multitool")
+    root.title(app_window_title())
     set_app_icon(root)
+
+    # capture errors for the export button in Settings
+    def _on_callback_error(exc_type, exc_value, exc_tb):
+        import traceback
+        msg = "".join(traceback.format_exception(exc_type, exc_value, exc_tb)).strip()
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        ERROR_LOG.append((stamp, "interface", msg.splitlines()[-1] if msg else str(exc_value), msg))
+
+    def _on_thread_error(args):
+        log_error(f"thread {args.thread.name if args.thread else '?'}", str(args.exc_value))
+
+    root.report_callback_exception = _on_callback_error
+    threading.excepthook = _on_thread_error
     root.geometry("980x740")
     root.minsize(780, 620)
     root.configure(bg=T("bg"))
@@ -5791,8 +6613,14 @@ def launch_app() -> None:
 
     shell = ttk.Frame(root, padding=(8, 8, 8, 0))
     shell.pack(fill="both", expand=True)
-    book = ttk.Notebook(shell)
-    book.pack(fill="both", expand=True)
+    # The tab area sits on a theme-coloured card with a hairline border
+    card = tk.Frame(shell, bg=T("card"), highlightbackground=T("card_bd"),
+                    highlightthickness=1, bd=0)
+    card._suq_card = True  # retint keeps this surface color
+    card.pack(fill="both", expand=True, padx=1, pady=(0, 1))
+    book = ttk.Notebook(card)
+    book.pack(fill="both", expand=True, padx=2, pady=2)
+    add_aero_header(shell, book)
     ytdlp = ttk.Frame(book)
     download = ttk.Frame(book)
     upload = ttk.Frame(book)
@@ -6016,8 +6844,8 @@ def launch_app() -> None:
     book.bind("<B1-Motion>", _drag_motion, add="+")
     book.bind("<ButtonRelease-1>", _drag_release, add="+")
 
-    tabbar = ttk.Frame(shell, padding=(2, 4, 2, 0))
-    tabbar.pack(fill="x", before=book)
+    tabbar = ttk.Frame(shell, padding=(2, 5, 2, 3))
+    tabbar.pack(fill="x", before=card)
     ttk.Button(tabbar, text="+", width=3,
                command=new_tab_of_current).pack(side="left")
     ttk.Button(tabbar, text="−", width=3,
