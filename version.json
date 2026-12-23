@@ -1,5 +1,5 @@
 {
-  "version": "1.4.5",
-  "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "TitanCloud downloader is in: paste titancloud.site/zfile links, solve the gate proof-of-work automatically, build a file list with live per-file progress and statuses, download straight into it. Also: honest single-stream downloads (no more fake segmented resume), error log export, themes dropdown + dark-mode slider."
+  "version": "1.4.6",
+  "url": "https://github.com/suqgit/suq-multitool/releases/download/1.4.6/suq_multitool.exe",
+  "notes": "Consistent downloader tab layouts; yt-dlp gains 4K/1440p and MKV/MP4 choice; Transfer.it setting hints; upload/links resize fixes."
 }
