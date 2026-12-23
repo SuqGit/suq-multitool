@@ -1,5 +1,5 @@
 {
   "version": "1.4.2",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "First tracked release."
+  "notes": "Draggable/reorderable tabs, + tab duplicates, Reset button, close fix, app icon."
 }
