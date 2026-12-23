@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.4.4"
+APP_VERSION = "1.4.5"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -4925,7 +4925,7 @@ def build_gofile(parent) -> None:
                                 break
                             f.result()
                     stopped = cancel.is_set()
-                    uiq.put(("finish", ("Stopped. Run again to resume." if stopped else progress.line("done"), len(bad), stopped)))
+                    uiq.put(("finish", ("Stopped. Partial file discarded (no resume support)." if stopped else progress.line("done"), len(bad), stopped)))
                 else:
                     uiq.put(("finish", (f"Listed {len(listings)} of {len(urls)} links.", len(bad), cancel.is_set())))
                 if download_after:
@@ -6248,181 +6248,579 @@ def build_links(parent) -> None:
     root.after(60_000, tick)
 
 
-# --- TitanCloud ----------------------------------------------------------------
-# titancloud.site packs. The public /pack/<id> page is server-rendered (Next.js)
-# with the file list embedded in its flight payload; the REST API (/api/packs/...)
-# exists but needs a dashboard Bearer key. We parse the public page with a
-# schema-agnostic scanner and accept an optional API key, and log raw responses
-# so the shape can be calibrated against a real pack.
+# --- TitanCloud (titancloud.site/zfile) ---------------------------------------
+#
+# The site gates every share behind a small proof-of-work (reverse-engineered
+# from the Next.js chunks, verified live 2026-12):
+#   1. GET the /zfile/<id> page; it sets cookies tc_gate + tc_pow="challenge:diff".
+#   2. Solve: find a base-36 number r in [0, 200000) whose SHA-256("challenge:r")
+#      starts with `diff` zero nibbles.
+#   3. POST {file_id, t, pow, ent} to /api/files/process (same cookies).
+#   4. The reply carries the real download URL on a Cloudflare Workers host.
+#      NOTE: that host only honours Range requests starting at 0 (bytes=0-N ->
+#      206). Any other offset silently returns the whole file with 200, so
+#      segmented/parallel downloads are impossible and mid-file resume can't
+#      work. HEAD is rejected with 400; size comes from a bytes=0-0 probe.
 
 TC_BASE = "https://titancloud.site"
-_TC_NOT_FOUND = "Pack Not Found"
+_TC_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+_TC_B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
-def tc_pack_id(url: str) -> str:
-    m = re.search(r"/pack/([A-Za-z0-9_\-]+)", url or "")
-    return m.group(1) if m else (url or "").strip()
-
-
-def tc_http_get(url: str, headers: dict | None = None, timeout: int = 40) -> tuple[int, bytes]:
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*", **(headers or {})})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, r.read()
-    except urllib.error.HTTPError as e:
-        try:
-            return e.code, e.read()
-        except Exception:
-            return e.code, b""
-
-
-def tc_flight_json(html: str) -> str:
-    """Concatenate + unescape the Next.js self.__next_f push payloads."""
-    parts = []
-    for lit in re.findall(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)', html):
-        try:
-            parts.append(json.loads('"' + lit + '"'))
-        except json.JSONDecodeError:
-            continue
-    return "\n".join(parts)
-
-
-def tc_scan_files(blob: str) -> list[dict]:
-    """Brace-match scan for JSON objects that look like file entries
-    (a name-ish key plus a size-ish key). Schema-agnostic on purpose."""
-    out: list[dict] = []
-    seen = set()
-    if '"name"' not in blob and '"filename"' not in blob and '"file_name"' not in blob:
-        return out
-    for m in re.finditer(r'\{', blob):
-        start = m.start()
-        depth = 0
-        end = min(len(blob), start + 6000)
-        for i in range(start, end):
-            c = blob[i]
-            if c == "{":
-                depth += 1
-            elif c == "}":
-                depth -= 1
-                if depth == 0:
-                    try:
-                        obj = json.loads(blob[start:i + 1])
-                    except (json.JSONDecodeError, ValueError):
-                        break
-                    if isinstance(obj, dict):
-                        name = obj.get("name") or obj.get("filename") or obj.get("file_name")
-                        size = obj.get("size") or obj.get("bytes") or obj.get("file_size")
-                        if isinstance(name, str) and name and isinstance(size, (int, float)):
-                            key = (name, size)
-                            if key not in seen:
-                                seen.add(key)
-                                out.append(obj)
-                    break
+def _tc_b36(n: int) -> str:
+    if n == 0:
+        return "0"
+    out = ""
+    while n:
+        n, r = divmod(n, 36)
+        out = _TC_B36[r] + out
     return out
 
 
-def tc_file_url(obj: dict) -> str:
-    """Best-effort: pull a download/stream URL out of a file object."""
-    for k in ("seed", "url", "download_url", "stream_url", "src", "link", "download", "href"):
-        v = obj.get(k)
-        if isinstance(v, str) and v:
-            if v.startswith("//"):
-                return "https:" + v
-            if v.startswith("/"):
-                return TC_BASE + v
-            if v.startswith("http"):
-                return v
-    return ""
+def _tc_pow_ok(digest: bytes, diff: int) -> bool:
+    full = diff // 2
+    if any(digest[i] != 0 for i in range(full)):
+        return False
+    if diff % 2 == 1 and digest[full] >> 4 != 0:
+        return False
+    return True
 
 
-def tc_api(token: str, path: str) -> tuple[int, object]:
-    """GET a TitanCloud API endpoint with the Bearer key. JSON if possible."""
-    st, body = tc_http_get(TC_BASE + path, {"Authorization": f"Bearer {token}",
-                                            "Accept": "application/json"})
-    try:
-        return st, json.loads(body)
-    except Exception:
-        return st, body[:400].decode("utf-8", "replace")
+def _tc_solve_pow(challenge: str, diff: int) -> str:
+    """Brute-force the PoW solution (same search space as the site's JS)."""
+    import hashlib
+    import random
+    start = random.randrange(200_000)
+    for e in range(200_000):
+        s = _tc_b36((start + e) % 200_000)
+        digest = hashlib.sha256(f"{challenge}:{s}".encode()).digest()
+        if _tc_pow_ok(digest, diff):
+            return s
+    return "max_attempts_exceeded"
 
 
-def tc_list(token: str, pack_id: str) -> tuple[list[dict], list[str]]:
-    """List a pack's files. Tries the public page first, then the API with a key.
-    Returns (files, diagnostic lines)."""
-    diag: list[str] = []
-    files: list[dict] = []
+def tc_parse_id(url: str) -> str:
+    """Accept a full zfile URL or a bare 16-hex file id."""
+    url = (url or "").strip()
+    m = re.search(r"titancloud\.site/zfile/([0-9a-f]{16})", url, re.I)
+    if m:
+        return m.group(1).lower()
+    m = re.fullmatch(r"[0-9a-f]{16}", url, re.I)
+    if m:
+        return m.group(0).lower()
+    raise ValueError("not a titancloud.site/zfile/ link (or 16-char file id)")
 
-    # 1) public pack page
-    try:
-        st, html_b = tc_http_get(f"{TC_BASE}/pack/{pack_id}")
-        html = html_b.decode("utf-8", "replace")
-        diag.append(f"public page: HTTP {st}")
-        if _TC_NOT_FOUND in html or "does not exist" in html:
-            diag.append("the site says this pack does not exist / expired")
-        else:
-            blob = tc_flight_json(html)
-            diag.append(f"flight payload: {len(blob):,} chars")
-            found = tc_scan_files(blob)
-            if found:
-                files.extend(found)
-                diag.append(f"scanner found {len(found)} file-like object(s)")
-            else:
-                diag.append("scanner found no file entries in the page")
-    except Exception as exc:
-        diag.append(f"public page failed: {exc}")
 
-    # 2) authenticated API (needs a dashboard key)
-    if token:
-        for path in (f"/api/packs/{pack_id}", f"/api/files?pack={pack_id}"):
+def tc_resolve(file_id: str) -> dict:
+    """Run the gate flow and return {name, size, url} for the share."""
+    import http.cookiejar
+    import json as _json
+    import urllib.parse
+
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener.addheaders = [("User-Agent", _TC_UA)]
+
+    def page_cookies() -> str:
+        req = urllib.request.Request(f"{TC_BASE}/zfile/{file_id}",
+                                     headers={"Referer": TC_BASE + "/"})
+        with opener.open(req, timeout=60) as r:
+            r.read(4096)
+        for c in jar:
+            if c.name == "tc_pow":
+                return urllib.parse.unquote(c.value or "")
+        return ""
+
+    def post(payload: dict) -> dict:
+        data = _json.dumps(payload).encode()
+        req = urllib.request.Request(f"{TC_BASE}/api/files/process", data=data,
+                                     headers={"User-Agent": _TC_UA,
+                                              "Content-Type": "application/json",
+                                              "Origin": TC_BASE,
+                                              "Referer": f"{TC_BASE}/zfile/{file_id}"})
+        with opener.open(req, timeout=120) as r:
+            return _json.loads(r.read().decode("utf-8", "replace"))
+
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        tc_pow = page_cookies()
+        if not tc_pow:
+            time.sleep(0.3)
+            continue
+        challenge, _, diff_s = tc_pow.partition(":")
+        try:
+            diff = int(diff_s) if diff_s.isdigit() else 3
+        except ValueError:
+            diff = 3
+        sol = _tc_solve_pow(challenge, diff)
+        if sol == "max_attempts_exceeded":
+            raise RuntimeError("TitanCloud proof-of-work failed (too hard)")
+        payload = {"file_id": file_id,
+                   "t": int(time.time()),
+                   "pow": sol,
+                   "ent": 8}
+        try:
+            res = post(payload)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 403:  # gate wants a fresh attempt
+                last_exc = exc
+                time.sleep(0.3)
+                continue
+            raise
+        if res.get("success") and (res.get("downloadUrl") or res.get("rawWorkerUrl")):
+            url = res.get("downloadUrl") or res.get("rawWorkerUrl")
+            info = res.get("fileInfo") or {}
+            name = safe_name(str(info.get("name") or f"titancloud_{file_id}"))
+            size = 0
+            try:  # real byte size comes from the storage host, not the page
+                head = urllib.request.Request(url, method="HEAD",
+                                              headers={"User-Agent": _TC_UA})
+                with urllib.request.urlopen(head, timeout=60) as r:
+                    size = int(r.headers.get("Content-Length") or 0)
+            except Exception:  # noqa: BLE001
+                pass
+            return {"name": name, "size": size, "url": url}
+        last_exc = RuntimeError(str(res.get("error") or "TitanCloud refused the link"))
+        time.sleep(0.4)
+    raise last_exc or RuntimeError("TitanCloud resolve failed")
+
+
+def tc_download(url: str, dest: Path, conns: int, progress, cancel: threading.Event | None,
+                known_size: int = 0) -> str:
+    """Single-stream download.
+
+    The mkvbase storage host only honours Range requests that start at 0;
+    any other offset silently returns the entire file (HTTP 200), which would
+    corrupt a segmented download. So: one connection, restart-from-zero on
+    failure, no mid-file resume. HEAD is rejected (400), so size comes from
+    known_size (tc_resolve already fetched it) or a bytes=0-0 probe.
+    """
+    part = dest.with_name(dest.name + ".part")
+    size = int(known_size or 0)
+    if not size:
+        try:
+            probe = urllib.request.Request(url, headers={"User-Agent": _TC_UA,
+                                                         "Range": "bytes=0-0"})
+            with urllib.request.urlopen(probe, timeout=60) as r:
+                total = (r.headers.get("Content-Range") or "").rpartition("/")[2]
+                size = int(total) if total.isdigit() else 0
+        except Exception:  # noqa: BLE001
+            size = 0
+    if not size:
+        raise OSError("could not determine file size")
+    if dest.exists() and dest.stat().st_size == size:
+        progress.add(size)
+        return "skip"
+    if part.exists() and part.stat().st_size == size:
+        os.replace(part, dest)
+        progress.add(size)
+        return "skip"
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    last: Exception | None = None
+    for attempt in range(3):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": _TC_UA})
+            got = 0
+            with urllib.request.urlopen(req, timeout=180) as r, open(part, "wb") as fh:
+                while True:
+                    if cancel is not None and cancel.is_set():
+                        raise Cancelled()
+                    chunk = r.read(256 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    progress.add(len(chunk))
+                    got += len(chunk)
+            if got != size:
+                raise OSError(f"short read: {got}/{size} bytes")
+            os.replace(part, dest)
+            return "ok"
+        except Cancelled:
+            # partial file is useless without Range resume - don't leave 3 GB of junk
             try:
-                st, data = tc_api(token, path)
-                diag.append(f"API {path}: HTTP {st}")
-                if st == 200:
-                    blob = json.dumps(data) if not isinstance(data, str) else data
-                    found = tc_scan_files(blob)
-                    if found:
-                        files.extend(found)
-                        diag.append(f"  -> {len(found)} file-like object(s)")
-                    else:
-                        diag.append(f"  -> response: {blob[:200]}")
-            except Exception as exc:
-                diag.append(f"API {path} failed: {exc}")
-
-    # dedupe by (name, size)
-    uniq: dict[tuple, dict] = {}
-    for f in files:
-        key = (f.get("name") or f.get("filename") or "", f.get("size") or f.get("bytes") or 0)
-        uniq.setdefault(key, f)
-    return list(uniq.values()), diag
-
-
-def tc_download(url: str, dest: Path, progress, cancel: threading.Event | None) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as fh:
-        while True:
-            if cancel is not None and cancel.is_set():
-                raise Cancelled()
-            chunk = r.read(256 * 1024)
-            if not chunk:
-                break
-            fh.write(chunk)
-            progress.add(len(chunk))
-    return "ok"
+                part.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                pass
+            time.sleep(1.0 * (attempt + 1))
+    raise OSError(f"download failed after 3 attempts: {last}")
 
 
 def build_titancloud(parent) -> None:
     import tkinter as tk
-    from tkinter import ttk
+    from tkinter import filedialog, messagebox, ttk
 
-    frm = ttk.Frame(parent, padding=24)
+    root = parent.winfo_toplevel()
+    path_file = (APP_DIR / ".titan_path.txt")
+    saved = path_file.read_text(encoding="utf-8").strip() if path_file.exists() else ""
+    path_var = tk.StringVar(value=saved)
+    status_var = tk.StringVar(value="Paste one or more titancloud.site/zfile/ links, one per line.")
+    speed_var = tk.StringVar(value="Speed: idle")
+    state = {"cancel": None, "thread": None, "progress": None, "cur": None}
+    uiq: queue.Queue = queue.Queue()
+    file_rows: dict[str, str] = {}  # file name -> tree item id
+    entries: dict[str, dict] = {}   # file name -> {"size", "url", "status"}
+
+    frm = ttk.Frame(parent, padding=14)
     frm.pack(fill="both", expand=True)
-    ttk.Label(frm, text="TitanCloud downloader", font=("Segoe UI", 15, "bold")).pack(anchor="w")
-    ttk.Label(
-        frm, foreground=T("disabled"), font=("Segoe UI", 11),
-        text="Work in progress.\n\nThe TitanCloud download support is being built and tested - "
-             "it will list packs and download files here soon.",
-    ).pack(anchor="w", pady=(12, 0))
-    ttk.Label(frm, text="_Suq", foreground=T("disabled"), font=("Segoe UI", 9)).pack(
-        side="bottom", anchor="se", pady=(24, 0))
+    frm.columnconfigure(1, weight=1)
+
+    ttk.Label(frm, text="Links (one per line)").grid(row=0, column=0, sticky="nw", pady=4)
+    links_wrap = ttk.Frame(frm)
+    links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
+    links_wrap.columnconfigure(0, weight=1)
+    box = tk.Text(
+        links_wrap, height=4, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
+        font=("Consolas", 10), relief="flat", wrap="none",
+        highlightthickness=1, highlightbackground=T("hilite"),
+    )
+    box.grid(row=0, column=0, sticky="nsew")
+    box_sb = ttk.Scrollbar(links_wrap, orient="vertical", command=box.yview)
+    box.configure(yscrollcommand=box_sb.set)
+    box_sb.grid(row=0, column=1, sticky="ns")
+
+    ttk.Label(frm, text="Save to").grid(row=1, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=path_var).grid(row=1, column=1, sticky="ew", pady=4)
+
+    def choose() -> None:
+        start = path_var.get().strip() or str(Path.home())
+        chosen = filedialog.askdirectory(
+            title="Folder for TitanCloud downloads",
+            initialdir=start if Path(start).is_dir() else str(Path.home()),
+            parent=root,
+        )
+        if chosen:
+            path_var.set(chosen)
+            try:
+                path_file.write_text(chosen, encoding="utf-8")
+            except OSError:
+                pass
+
+    ttk.Button(frm, text="Choose folder", command=choose).grid(row=1, column=2, padx=(8, 0), pady=4)
+
+    opt = ttk.Frame(frm)
+    opt.grid(row=2, column=0, columnspan=3, sticky="w", pady=6)
+    ttk.Label(opt, text="Single-stream download (the storage host only serves from offset 0).").pack(side="left")
+    ttk.Label(opt, text="The gate proof-of-work is solved automatically; files land next to the link name.").pack(side="left")
+
+    btns = ttk.Frame(frm)
+    btns.grid(row=3, column=0, columnspan=3, sticky="w", pady=(2, 6))
+    add_btn = ttk.Button(btns, text="Add to list")
+    add_btn.pack(side="left", padx=(0, 8))
+    dl_btn = ttk.Button(btns, text="Download", style="Accent.TButton")
+    dl_btn.pack(side="left", padx=(0, 8))
+    stop_btn = ttk.Button(btns, text="Stop", state="disabled")
+    stop_btn.pack(side="left")
+
+    ttk.Label(frm, text="File list").grid(row=4, column=0, sticky="w", pady=(10, 2))
+    listbtns = ttk.Frame(frm)
+    listbtns.grid(row=4, column=2, sticky="e", pady=(10, 2))
+    rm_btn = ttk.Button(listbtns, text="Remove selected", width=15)
+    rm_btn.pack(side="left", padx=(0, 6))
+    clr_btn = ttk.Button(listbtns, text="Clear list", width=10)
+    clr_btn.pack(side="left")
+    files_wrap = ttk.Frame(frm)
+    files_wrap.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=(0, 4))
+    files_wrap.columnconfigure(0, weight=1)
+    files_tree = ttk.Treeview(files_wrap, columns=("name", "size", "status"),
+                              show="headings", height=6)
+    files_tree.heading("name", text="File")
+    files_tree.column("name", width=430, anchor="w")
+    files_tree.heading("size", text="Size")
+    files_tree.column("size", width=90, anchor="e")
+    files_tree.heading("status", text="Status")
+    files_tree.column("status", width=160, anchor="w")
+    files_tree.grid(row=0, column=0, sticky="nsew")
+    files_sb = ttk.Scrollbar(files_wrap, orient="vertical", command=files_tree.yview)
+    files_tree.configure(yscrollcommand=files_sb.set)
+    files_sb.grid(row=0, column=1, sticky="ns")
+
+    log = tk.Text(frm, height=8, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+                  font=("Consolas", 10), relief="flat", wrap="word")
+    log.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=8)
+    frm.rowconfigure(6, weight=1)
+    bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    _vista_bar(bar)
+    bar.grid(row=7, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=speed_var, font=("Segoe UI", 12)).grid(row=8, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, textvariable=status_var).grid(row=9, column=0, columnspan=3, sticky="w")
+
+    def write(text: str) -> None:
+        log.insert("end", text + "\n")
+        log.see("end")
+
+    def upsert_file(name: str, size_txt: str, status: str) -> None:
+        iid = file_rows.get(name)
+        if iid is None:
+            iid = files_tree.insert("", "end", values=(name, size_txt, status))
+            file_rows[name] = iid
+        else:
+            files_tree.item(iid, values=(name, size_txt, status))
+        files_tree.see(iid)
+
+    def set_busy(busy: bool) -> None:
+        for b in (add_btn, dl_btn, rm_btn, clr_btn):
+            b.configure(state="disabled" if busy else "normal")
+        stop_btn.configure(state="normal" if busy else "disabled")
+
+    def remove_selected() -> None:
+        for iid in files_tree.selection():
+            vals = files_tree.item(iid, "values")
+            if vals:
+                name = vals[0]
+                file_rows.pop(name, None)
+                entries.pop(name, None)
+            files_tree.delete(iid)
+
+    def clear_list() -> None:
+        files_tree.delete(*files_tree.get_children())
+        file_rows.clear()
+        entries.clear()
+
+    def get_links() -> list[str]:
+        out: list[str] = []
+        for line in box.get("1.0", "end").splitlines():
+            u = line.strip()
+            if u and not u.startswith("#") and u not in out:
+                out.append(u)
+        return out
+
+    def pump() -> None:
+        try:
+            while True:
+                kind, payload = uiq.get_nowait()
+                if kind == "write":
+                    write(payload)
+                elif kind == "status":
+                    status_var.set(payload)
+                elif kind == "file":
+                    upsert_file(*payload)
+                elif kind == "entry":
+                    name, data = payload
+                    entries[name] = data
+                elif kind == "phase":
+                    if payload == "dl":
+                        bar.stop()
+                        bar.configure(mode="determinate", maximum=100)
+                        bar["value"] = 0
+                elif kind == "finish_add":
+                    n_ok, n_bad = payload
+                    bar.stop()
+                    status_var.set(f"{n_ok} link(s) added to the list."
+                                   if n_ok else "Nothing added.")
+                    set_busy(False)
+                elif kind == "finish":
+                    done_line, failed_n, stopped = payload
+                    bar.stop()
+                    bar["value"] = 0 if stopped else 100
+                    status_var.set(done_line)
+                    if failed_n:
+                        write(f"{failed_n} failed (see titancloud_errors.log next to the app).")
+                    elif not stopped:
+                        write("Done.")
+                    set_busy(False)
+                elif kind == "error":
+                    write(f"error: {payload}")
+                    set_busy(False)
+                    messagebox.showerror("TitanCloud", str(payload))
+        except queue.Empty:
+            pass
+        root.after(200, pump)
+
+    root.after(200, pump)
+
+    def add_to_list() -> None:
+        urls = get_links()
+        if not urls:
+            messagebox.showinfo("Links", "Paste at least one titancloud.site/zfile/ link.")
+            return
+        set_busy(True)
+        set_tab_status("TitanCloud", "busy")
+        status_var.set(f"Resolving {len(urls)} link(s)...")
+        cancel = threading.Event()
+        state["cancel"] = cancel
+        state["progress"] = None
+        state["cur"] = None
+        bar.stop()
+        bar.configure(mode="indeterminate", maximum=100)
+        bar.start(15)  # animated while links resolve (proof-of-work)
+
+        def add_work() -> None:
+            ok_n = bad_n = 0
+            try:
+                for i, u in enumerate(urls, 1):
+                    if cancel.is_set():
+                        break
+                    uiq.put(("status", f"Resolving link {i}/{len(urls)} (solving proof-of-work)..."))
+                    try:
+                        info = tc_resolve(tc_parse_id(u))
+                    except Exception as exc:  # noqa: BLE001
+                        bad_n += 1
+                        uiq.put(("write", f"[fail] {u}: {exc}"))
+                        continue
+                    add_link(u, "download", "titancloud", title=info["name"],
+                             expiry_days=0, note="titancloud tab", downloaded=True,
+                             size=info.get("size", 0))
+                    fsize = int(info.get("size") or 0)
+                    uiq.put(("file", (info["name"], _fmt(fsize), "ready")))
+                    uiq.put(("entry", (info["name"], {"size": fsize, "url": info["url"],
+                                                      "status": "ready"})))
+                    uiq.put(("write", f"[ok] {info['name']}  ({_fmt(fsize)})"))
+                    ok_n += 1
+            except Exception as exc:  # noqa: BLE001
+                log_error("titancloud", str(exc))
+                uiq.put(("error", str(exc)))
+                return
+            uiq.put(("finish_add", (ok_n, bad_n)))
+
+        state["thread"] = mk_thread(add_work)
+        state["thread"].start()
+
+    def run() -> None:
+        ready = [n for n, d in entries.items() if d.get("status") == "ready"]
+        if not ready:
+            messagebox.showinfo("File list",
+                                "Nothing is 'ready' in the list.\n"
+                                "Paste links and press Add to list.")
+            return
+        folder = path_var.get().strip()
+        if not folder:
+            choose()
+            folder = path_var.get().strip()
+            if not folder:
+                return
+        set_busy(True)
+        set_tab_status("TitanCloud", "busy")
+        log.delete("1.0", "end")
+        status_var.set(f"Downloading {len(ready)} file(s)...")
+        cancel = threading.Event()
+        state["cancel"] = cancel
+        state["progress"] = None
+        speed_var.set("Speed: idle")
+        state["cur"] = None
+        bar.stop()
+        bar.configure(mode="determinate", maximum=100)
+        bar["value"] = 0
+
+        def work() -> None:
+            bad: list[str] = []
+
+            class _Tap:
+                """Forwards progress.add to the global bar and counts one file's bytes."""
+                inner = None
+                n = 0
+                def add(self, k: int) -> None:
+                    self.inner.add(k)
+                    self.n += k
+
+            try:
+                jobs: list[tuple[dict, Path, str]] = []
+                for name in ready:
+                    d = entries.get(name)
+                    if not d:
+                        continue
+                    jobs.append(({"name": name, "size": d["size"], "url": d["url"]},
+                                 Path(folder) / name, d["url"]))
+
+                if jobs:
+                    uiq.put(("phase", "dl"))
+                    total = sum(int(info.get("size") or 0) for info, _d, _u in jobs)
+                    progress = Progress(total)
+                    state["progress"] = progress
+                    uiq.put(("write", f"Downloading {len(jobs)} file(s), {_fmt(total)}"))
+                    for info, dest, u in jobs:
+                        if cancel.is_set():
+                            break
+                        fsize = int(info.get("size") or 0)
+                        tap = _Tap()
+                        tap.inner = progress
+                        state["cur"] = (info["name"], tap, fsize)
+                        uiq.put(("status", f"Downloading {info['name']}"))
+                        uiq.put(("file", (info["name"], _fmt(fsize), "downloading 0%")))
+                        try:
+                            st = tc_download(info["url"], dest, 1, tap, cancel,
+                                             known_size=fsize)
+                            session_note(st == "ok", fsize if st == "ok" else 0)
+                            uiq.put(("write", f"[{st}] {dest.name}"))
+                            state["cur"] = None
+                            uiq.put(("file", (info["name"], _fmt(fsize),
+                                              "done" if st == "ok" else st)))
+                        except Cancelled:
+                            state["cur"] = None
+                            uiq.put(("file", (info["name"], _fmt(fsize), "stopped")))
+                            break
+                        except Exception as exc:  # noqa: BLE001
+                            bad.append(dest.name)
+                            uiq.put(("write", f"[fail] {dest.name}: {exc}"))
+                            state["cur"] = None
+                            uiq.put(("file", (info["name"], _fmt(fsize), "failed")))
+                            if info["name"] in entries:
+                                entries[info["name"]]["status"] = "failed"
+                    stopped = cancel.is_set()
+                    uiq.put(("finish", ("Stopped. Partial file discarded (no resume support)." if stopped
+                                        else progress.line("done"), len(bad), stopped)))
+                else:
+                    uiq.put(("finish", ("Nothing to download.", len(bad), cancel.is_set())))
+                set_tab_status("TitanCloud", "fail" if bad else "ok")
+                toast("TitanCloud downloads complete" if not bad
+                      else f"TitanCloud done with {len(bad)} failure(s)",
+                      "fail" if bad else "ok")
+                if bad:
+                    try:
+                        with (APP_DIR / "titancloud_errors.log").open("a", encoding="utf-8") as fh:
+                            fh.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+                            for u in bad:
+                                fh.write(u + "\n")
+                    except OSError:
+                        pass
+            except Exception as exc:  # noqa: BLE001
+                import traceback
+                log_error("titancloud", str(exc))
+                set_tab_status("TitanCloud", "fail")
+                try:
+                    (APP_DIR / "titancloud_errors.log").write_text(traceback.format_exc(), encoding="utf-8")
+                except OSError:
+                    pass
+                uiq.put(("error", str(exc)))
+
+        state["thread"] = mk_thread(work)
+        state["thread"].start()
+
+        def tick() -> None:
+            progress = state.get("progress")
+            if progress is not None:
+                pct, avg, current = progress.sample()
+                bar["value"] = pct
+                speed_var.set(f"Speed: {_fmt(current)}/s  (avg {_fmt(avg)}/s)")
+            cur = state.get("cur")
+            if cur:
+                cname, tap, fsize = cur
+                iid = file_rows.get(cname)
+                if iid is not None:
+                    p = min(100, tap.n * 100 // fsize) if fsize else 0
+                    files_tree.item(iid, values=(cname, _fmt(fsize), f"downloading {p}%"))
+            if state["thread"] is not None and state["thread"].is_alive():
+                root.after(400, tick)
+
+        tick()
+
+    add_btn.configure(command=add_to_list)
+    dl_btn.configure(command=run)
+    rm_btn.configure(command=remove_selected)
+    clr_btn.configure(command=clear_list)
+    stop_btn.configure(command=lambda: state["cancel"] and state["cancel"].set())
+    ttk.Label(frm, text="_Suq", foreground=T("disabled"), font=("Segoe UI", 9)).grid(
+        row=10, column=0, columnspan=3, sticky="se", pady=(8, 0))
 
 
 def build_settings(parent) -> None:
