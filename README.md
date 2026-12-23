@@ -107,69 +107,126 @@ or dm @_suq on discord
 
 ## What every tab does (plain English)
 
+Each tab below has a screenshot and a plain-English walkthrough.
+
+---
+
 ### yt-dlp — download videos from YouTube, X (Twitter), Facebook and more
+
+![yt-dlp tab](tabs/tab_ytdlp.png)
+
 1. Click **Install tools** once (downloads the helper programs; only needed the first time).
 2. Paste a video link in **Link**.
 3. Pick a **Save to** folder (**Choose folder**).
 4. **Format** = quality (Best video is fine). Tick **Subtitles** if you want captions.
 5. **Folder template** = auto-organize files into folders, e.g. `%uploader%` puts each channel in its own folder. Leave empty to keep files flat.
 6. Click **Download**. **List formats** previews what qualities exist. **Stop** cancels. **Open folder** shows the result.
-- Video saves as **.mkv**. Paste a playlist link to grab the whole playlist (it remembers what it already did).
+
+Video saves as **.mkv**. Paste a playlist link to grab the whole playlist (it remembers what it already did).
+
+---
 
 ### Transfer.it — download encrypted shares (the links that live on MEGA's servers)
+
+![Transfer.it tab](tabs/tab_transferit.png)
+
 1. Paste one or more transfer.it links in **Links** (one per line).
 2. **Add folders** = where each download goes. **Only** = download just files whose name contains a word. **Password** = if the share has one.
 3. **Files at once** = how many downloads run together. **Connections / file** = more = faster. **Speed limit** = 0 means no limit.
 4. Click **List files** to see what's inside, **Pick files (all)** to choose exactly which files, then **Start download**.
 5. The **Download queue** runs links in order — **Include / Skip** decides which links actually download; **Up / Down** reorders; **Remove** deletes from the queue.
-- Decryption and resume are automatic — if it stops, press Start again and it continues.
+
+Decryption and resume are automatic — if it stops, press Start again and it continues.
+
+---
 
 ### Upload — share files with a link (90 days free)
+
+![Upload tab](tabs/tab_upload.png)
+
 1. **Files** or **Folders** = pick what to upload. **Remove** / **Clear** fix mistakes.
 2. **Title**, **Sender email**, **Description** = optional info shown to downloaders.
 3. **Password** = lock the share. **Expiry** = how long the link lives. **Connections** = Light uses less RAM; Heavy is faster on big files.
 4. Click **Upload**, then **Copy link** when it finishes.
 
+---
+
 ### Links — your personal link locker (never lose a link again)
+
+![Links tab](tabs/tab_links.png)
+
 Every link you download or scan with this app is saved here automatically, with its creation date and a 90-day countdown.
+
 - **Search / Kind / Service** = find links fast. **History** = only things you actually downloaded.
 - **Scan links** = check a whole folder of .part.json files and re-add them. **Re-check** = test which links are dead now.
 - **Remove expired** = clean up dead links in one click. **Duplicates** = find the same link twice.
 - **Export / Import** = save your link list as a file / load it back. **Pack... / Open pack** = bundle links into a portable .suqp file with a note.
 - **Resume scan** = find interrupted downloads on disk and continue them. **Rename...** = batch rename with patterns. **Copy / Open / Remove** = use a selected link.
 
+---
+
 ### Mega — download from mega.nz (public links)
+
+![Mega tab](tabs/tab_mega.png)
+
 1. Paste a public mega.nz link (it must include the `#key` part — copy the whole link from the Mega page).
 2. **Choose folder**, then **List files** to see contents, **Download** to grab them. **Stop** cancels.
-- No account needed. Public links only.
+
+No account needed. Public links only.
+
+---
 
 ### Gofile — download from gofile.io (one or many links)
+
+![Gofile tab](tabs/tab_gofile.png)
+
 1. Paste gofile.io/d/ links, one per line (lines starting with # are ignored).
 2. **Load list...** = load links from a text file instead of pasting. **Password** = if the share needs one.
 3. **Save to** + **Choose folder**. **Files at once** = parallel downloads (each link gets its own subfolder).
 4. **List files** to preview, **Download all** to batch-download everything.
-- Uses a guest account automatically — no login.
+
+Uses a guest account automatically — no login.
+
+---
 
 ### TitanCloud — coming soon
+
+![TitanCloud tab](tabs/tab_titancloud.png)
+
 Placeholder for now: pack listing and downloading will live here in a future update.
 
+---
+
 ### Archive.org — download from archive.org items
+
+![Archive.org tab](tabs/tab_archive.png)
+
 1. Paste an archive.org details or download link.
 2. **Only** = filter by filename if the item is huge. **Choose folder**.
 3. **List files** → **Pick files (all)** to untick what you don't want → **Download**.
-- Public items only, no account.
+
+Public items only, no account.
+
+---
 
 ### Settings — make it yours
+
+![Settings tab](tabs/tab_settings.png)
+
 - **Light mode / Dark mode** + **Accent color** (8 colors) — applies instantly, remembered between runs.
 - **Keep the PC awake while transfers run** — stops Windows sleeping mid-download.
 - **Close button minimises to the tray** — the app keeps running hidden; right-click the tray icon → Open/Quit.
 - **Show a session report when closing** — summary of files, data, speed, failures.
 - **Updates** — shows your version; **Update now** downloads the newest build automatically.
 
+---
+
 ### The toolbar above the tabs
+
 - **+** = open another copy of the current tab (e.g. three Upload tabs). **−** = close the current tab.
 - **◀ ▶** = move the current tab left/right. You can also **drag any tab** with the mouse.
 - **Reset** = restores the default nine tabs in order (your original tabs keep their contents).
 
 ### Mini mode (bottom-left, every tab)
+
 Shrinks the app into a small always-on-top bar with live status and progress — start a big download, keep working.
