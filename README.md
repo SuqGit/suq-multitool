@@ -251,6 +251,21 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
 
+## 1.4.8 patch notes
+
+**Update guard**
+- "Update now" now checks for transfers in progress first. If any are running, a dialog lists them (tab + what it's doing) and warns they will be stopped before the app closes and reopens itself.
+- Finished, failed or cancelled transfers drop off the list automatically; the normal quiet confirm is shown when nothing is running.
+- Covers all eight: yt-dlp, Transfer.it, Upload, Mega, Gofile, TitanCloud, Archive.org and Quick.
+
+**Window layout (since 1.4.7)**
+- The app now opens at 800×800 and every tab fits without scrolling: list heights, logs and table columns trimmed to suit.
+
+**Header fixes (since 1.4.7)**
+- The header now shows the selected tab's description live — the tab-change event never fired before, so it was stuck on yt-dlp's blurb.
+- The dark-mode toggle's Light/Dark label no longer renders with a stray sunken border box.
+- The three hamburger lines were removed from the Linux/Yaru header.
+
 ## 1.4.6 patch notes
 
 **Downloader tabs, unified**
