@@ -1,5 +1,5 @@
 {
-  "version": "1.4.7",
+  "version": "1.4.8",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "800x800 window that fits every tab; header shows the selected tab's live description; dark-mode toggle label border fixed; Linux header hamburger lines removed."
+  "notes": "Update guard: warns and lists active transfers before the app closes to update."
 }
