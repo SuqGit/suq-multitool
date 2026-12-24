@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.1** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+**Current version: 1.5.2** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
 [Update feed](version.json)
 
 ---
@@ -250,6 +250,12 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.2 patch notes
+
+**Upload fix**
+- Fixed "could not link ... No copy was made" when bundling multiple items: hardlinks can't cross drives and symlinks/junctions can be blocked, so the uploader now falls back to a real copy instead of failing.
+- The bundle folder is now created on the same drive as your first file when possible, so hardlinks succeed more often (faster bundling, no extra disk usage).
 
 ## 1.5.1 patch notes
 
