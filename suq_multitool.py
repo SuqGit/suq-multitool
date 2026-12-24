@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.4.7"
+APP_VERSION = "1.4.8"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -97,7 +97,18 @@ def do_update(root) -> None:
     if not UPDATE.get("available"):
         messagebox.showinfo("Update", f"You are on the latest version ({APP_VERSION}).")
         return
-    if not messagebox.askyesno(
+    if ACTIVE_JOBS:
+        # guard: the swap kills every running transfer, so list what is active
+        running = "\n".join(f"  - {tab}: {what}" for tab, what in ACTIVE_JOBS.items())
+        if not messagebox.askyesno(
+                "Update",
+                f"Update to version {UPDATE['version']}?\n\n"
+                "These transfers are still running and will be stopped:\n\n"
+                f"{running}\n\n"
+                "They will need to be restarted after the update. "
+                "The app will close and reopen itself."):
+            return
+    elif not messagebox.askyesno(
             "Update", f"Update to version {UPDATE['version']}?\n\nThe app will close and reopen itself."):
         return
 
@@ -882,9 +893,27 @@ TAB_INDEX: dict = {}  # tool name -> its frame widget (survives moves/duplicates
 TAB_LABELS: dict[str, str] = {}
 TAB_ICONS = {"busy": "⏳", "ok": "✅", "fail": "❌", "idle": ""}
 
+# Transfers/uploads that an app update would kill. Tab name -> human-readable
+# description. Filled by job_start() at each download entry point and cleared
+# by job_end() (which set_tab_status calls on ok/fail). do_update() warns
+# about anything still listed here before swapping the exe.
+ACTIVE_JOBS: dict[str, str] = {}
+
+
+def job_start(tab: str, what: str) -> None:
+    ACTIVE_JOBS[tab] = what
+
+
+def job_end(tab: str) -> None:
+    ACTIVE_JOBS.pop(tab, None)
+
 
 def set_tab_status(name: str, state: str) -> None:
     """Mark a notebook tab busy / ok / fail / idle with a small icon prefix."""
+    # ok / fail = job done; idle = job was cancelled or stopped. All three
+    # are terminal states for a tracked job, so clear the update guard.
+    if state in ("ok", "fail", "idle"):
+        job_end(name)
     try:
         fr = TAB_INDEX[name]
         idx = TAB_BOOK.index(fr)
@@ -3605,6 +3634,7 @@ def launch_gui(parent=None) -> None:
         state["pause"] = pause
         set_busy(True)
         set_tab_status("Transfer.it", "busy")
+        job_start("Transfer.it", f"{len(entries)} file(s)")
         log.delete("1.0", "end")
         if plan:
             for r in chosen:
@@ -4005,6 +4035,7 @@ def build_upload(parent) -> None:
         state["stopped_reported"] = False
         set_busy(True)
         set_tab_status("Upload", "busy")
+        job_start("Upload", "file upload")
         bar["value"] = 0
         status_var.set("Preparing...")
         log.configure(state="normal")
@@ -4352,6 +4383,7 @@ def build_mega(parent) -> None:
         cancel = threading.Event()
         state["cancel"] = cancel
         set_tab_status("Mega", "busy")
+        job_start("Mega", "mega.nz download")
         log.delete("1.0", "end")
 
         def work() -> None:
@@ -4632,6 +4664,7 @@ def build_archive(parent) -> None:
         cancel = threading.Event()
         state["cancel"] = cancel
         set_tab_status("Archive.org", "busy")
+        job_start("Archive.org", "item download")
         log.delete("1.0", "end")
 
         def work() -> None:
@@ -5005,6 +5038,7 @@ def build_gofile(parent) -> None:
             nfiles = 3
         set_busy(True)
         set_tab_status("Gofile", "busy")
+        job_start("Gofile", "gofile.io share download")
         log.delete("1.0", "end")
         status_var.set(f"Listing {len(urls)} links...")
         cancel = threading.Event()
@@ -5449,6 +5483,7 @@ def build_ytdlp(parent) -> None:
         status_var.set("Downloading...")
         state["cancel"] = False
         set_tab_status("yt-dlp", "busy")
+        job_start("yt-dlp", "video download")
         bar.configure(mode="indeterminate")
         bar.start(12)
 
@@ -6881,6 +6916,7 @@ def build_titancloud(parent) -> None:
                 return
         set_busy(True)
         set_tab_status("TitanCloud", "busy")
+        job_start("TitanCloud", "titancloud download")
         log.delete("1.0", "end")
         status_var.set(f"Downloading {len(ready)} file(s)...")
         cancel = threading.Event()
@@ -7394,6 +7430,7 @@ def build_quick(parent) -> None:
         save_setting("quick_conns", conns)
         set_busy(True)
         set_tab_status("Quick", "busy")
+        job_start("Quick", "quick download")
         log.delete("1.0", "end")
         status_var.set(f"Downloading {len(ready)} file(s)...")
         cancel = threading.Event()
