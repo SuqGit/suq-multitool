@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.4.8"
+APP_VERSION = "1.4.9"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -437,6 +437,7 @@ SETTINGS_DEFAULTS = {
     "links_expiry": 90, "links_confirm_remove": True,
     "sleep_guard": True, "close_to_tray": False, "session_report": True,
     "tc_token": "",
+    "win_geom": "",   # remembered window size/position, e.g. "1280x800+100+50"
 }
 SETTINGS_PATH = (APP_DIR / ".settings.json")
 _settings_cache: dict | None = None
@@ -1650,6 +1651,50 @@ def fit_window(root, min_w: int, min_h: int) -> None:
     root.minsize(min(min_w, w), min(min_h, h))
 
 
+def restore_geometry(root) -> bool:
+    """Apply the remembered window size/position (settings win_geom) if there is
+    one and it still fits on the current screen. True when applied."""
+    import tkinter as tk
+    geo = str(load_settings().get("win_geom") or "").strip()
+    m = re.match(r"^(\d+)x(\d+)([+-]\d+[+-]\d+)?$", geo)
+    if not m:
+        return False
+    w, h = int(m.group(1)), int(m.group(2))
+    try:
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        if w < 500 or h < 400 or w > sw or h > sh:
+            return False  # stale size from another monitor: fall back to fit_window
+        root.geometry(geo)
+        return True
+    except (tk.TclError, ValueError):
+        return False
+
+
+def remember_geometry(root) -> None:
+    """Save the window's size/position after the user changes it (debounced,
+    so dragging around does not hammer the disk)."""
+    box = {"job": None}
+
+    def _write() -> None:
+        box["job"] = None
+        try:
+            save_setting("win_geom",
+                         f"{root.winfo_width()}x{root.winfo_height()}"
+                         f"+{root.winfo_x()}+{root.winfo_y()}")
+        except Exception:
+            pass
+
+    def _on_config(_e=None) -> None:
+        if box["job"] is not None:
+            try:
+                root.after_cancel(box["job"])
+            except Exception:
+                pass
+        box["job"] = root.after(900, _write)
+
+    root.bind("<Configure>", _on_config)
+
+
 # Five editions, each with a light and a dark variant ("<fam>" / "<fam>-dark").
 FAMILIES = ["vista", "xp", "win11", "linux"]
 FAMILY_NICE = {"vista": "Vista Aero", "xp": "Windows XP", "win11": "Windows 11",
@@ -2610,6 +2655,33 @@ class Progress:
         return f"{pct:5.1f}%  {_fmt(done)}/{_fmt(self.total)}  now {_fmt(current)}/s  avg {_fmt(avg)}/s  ETA {eta}  {extra}"
 
 
+class _EntryTap:
+    """Counts bytes for ONE Transfer.it queue entry while forwarding every
+    byte to the global bar. download_one/gf_download_one only ever call
+    .add(), so this drops in wherever a Progress does. speed() gives the
+    entry's live bytes/s (sum over its concurrently downloaded files)."""
+
+    def __init__(self, inner: "Progress"):
+        self.inner = inner
+        self.n = 0
+        self._mt = time.monotonic()
+        self._mn = 0
+        self._last = 0.0
+
+    def add(self, k: int, *, real: bool = True) -> None:
+        self.inner.add(k, real=real)
+        self.n += k
+
+    def speed(self) -> float:
+        now = time.monotonic()
+        dt = now - self._mt
+        if dt < 0.4:
+            return self._last
+        self._last = (self.n - self._mn) / max(dt, 0.001)
+        self._mt, self._mn = now, self.n
+        return self._last
+
+
 class RateLimiter:
     """Shared cap. 0 means unlimited."""
 
@@ -3232,12 +3304,21 @@ def launch_gui(parent=None) -> None:
 
     Q_ICON = {"pending": "⏳", "downloading": "⏳", "done": "✅", "failed": "❌", "skipped": "⏭"}
 
+    def _qtext(q: dict) -> str:
+        mark = "✓" if q["include"] else "✗"
+        icon = Q_ICON.get(q["status"], "")
+        line = f"{mark} {icon} {q['xh']}   {q['nfiles']} files  {_fmt(q['size'])}   {q['status']}"
+        tap = q.get("tap")
+        if tap is not None and q["status"] == "downloading":
+            sp = tap.speed()
+            if sp > 1:
+                line += f"  ·  {_fmt(sp)}/s"
+        return line
+
     def refresh_queue() -> None:
         q_list.delete(0, "end")
         for q in state["queue"]:
-            mark = "✓" if q["include"] else "✗"
-            icon = Q_ICON.get(q["status"], "")
-            q_list.insert("end", f"{mark} {icon} {q['xh']}   {q['nfiles']} files  {_fmt(q['size'])}   {q['status']}")
+            q_list.insert("end", _qtext(q))
 
     def queue_add(url: str, xh: str, files: list[dict]) -> None:
         for q in state["queue"]:
@@ -3703,12 +3784,14 @@ def launch_gui(parent=None) -> None:
                         uiq.put(("queue", None))
                         continue
                     q["status"] = "downloading"
+                    q["tap"] = _EntryTap(progress)
                     uiq.put(("queue", None))
                     uiq.put(("write", f"== {q['xh']}  ({len(jobs)} files) =="))
                     qskip = q["skip"]
                     entry_failed: list[str] = []
+                    qtap = q["tap"]
 
-                    def job(pair: tuple, qskip=qskip, entry_failed=entry_failed) -> None:
+                    def job(pair: tuple, qskip=qskip, entry_failed=entry_failed, qtap=qtap) -> None:
                         item, dest = pair
                         # Pause / skip wait here; in-flight chunks always finish.
                         while (pause.is_set() or qskip.is_set()) and not cancel.is_set():
@@ -3717,9 +3800,9 @@ def launch_gui(parent=None) -> None:
                             return
                         try:
                             if item.get("link"):
-                                status = gf_download_one(item, dest, nconns, progress, cancel)
+                                status = gf_download_one(item, dest, nconns, qtap, cancel)
                             else:
-                                status = download_one(item.get("src_xh") or q["xh"], item, dest, nconns, 1024 * 1024, progress, cancel, limiter)
+                                status = download_one(item.get("src_xh") or q["xh"], item, dest, nconns, 1024 * 1024, qtap, cancel, limiter)
                             session_note(status == "ok", item.get("size", 0) if status == "ok" else 0)
                             uiq.put(("write", f"[{status}] {dest}"))
                         except Cancelled:
@@ -3782,6 +3865,20 @@ def launch_gui(parent=None) -> None:
                 speed_var.set(f"Speed: {_fmt(current)}/s    average {_fmt(avg)}/s    ETA {eta}")
                 status_var.set(progress.line())
                 set_mini(status_var.get(), pct)
+            # live per-share speed in the queue: rewrite only the downloading
+            # rows and keep whatever the user has selected
+            sel = q_list.curselection()
+            for i, q in enumerate(state["queue"]):
+                if q.get("tap") is not None and q["status"] == "downloading":
+                    text = _qtext(q)
+                    try:
+                        if q_list.get(i) != text:
+                            q_list.delete(i)
+                            q_list.insert(i, text)
+                    except Exception:
+                        pass
+            if sel:
+                q_list.selection_set(sel)
             if state["thread"] is not None and state["thread"].is_alive():
                 root.after(500, tick)
 
@@ -6935,9 +7032,21 @@ def build_titancloud(parent) -> None:
                 """Forwards progress.add to the global bar and counts one file's bytes."""
                 inner = None
                 n = 0
+                _mt = time.monotonic()
+                _mn = 0
+                _last = 0.0
                 def add(self, k: int) -> None:
                     self.inner.add(k)
                     self.n += k
+                def speed(self) -> float:
+                    """This file's current bytes/s, sampled like Progress.sample."""
+                    now = time.monotonic()
+                    dt = now - self._mt
+                    if dt < 0.4:
+                        return self._last
+                    self._last = (self.n - self._mn) / max(dt, 0.001)
+                    self._mt, self._mn = now, self.n
+                    return self._last
 
             try:
                 jobs: list[tuple[dict, Path, str]] = []
@@ -7024,7 +7133,9 @@ def build_titancloud(parent) -> None:
                 iid = file_rows.get(cname)
                 if iid is not None:
                     p = min(100, tap.n * 100 // fsize) if fsize else 0
-                    files_tree.item(iid, values=(cname, _fmt(fsize), f"downloading {p}%"))
+                    sp = tap.speed()
+                    files_tree.item(iid, values=(cname, _fmt(fsize),
+                                                 f"downloading {p}%" + (f"  ·  {_fmt(sp)}/s" if sp > 1 else "")))
             if state["thread"] is not None and state["thread"].is_alive():
                 root.after(400, tick)
 
@@ -7448,9 +7559,21 @@ def build_quick(parent) -> None:
                 """Forwards progress.add to the global bar and counts one file's bytes."""
                 inner = None
                 n = 0
+                _mt = time.monotonic()
+                _mn = 0
+                _last = 0.0
                 def add(self, k: int) -> None:
                     self.inner.add(k)
                     self.n += k
+                def speed(self) -> float:
+                    """This file's current bytes/s, sampled like Progress.sample."""
+                    now = time.monotonic()
+                    dt = now - self._mt
+                    if dt < 0.4:
+                        return self._last
+                    self._last = (self.n - self._mn) / max(dt, 0.001)
+                    self._mt, self._mn = now, self.n
+                    return self._last
 
             try:
                 total = sum(int(entries[rid]["size"]) for rid in ready)
@@ -7535,9 +7658,10 @@ def build_quick(parent) -> None:
                 rid, tap, fsize = cur
                 if str(rid) in files_tree.get_children():
                     p = min(100, tap.n * 100 // fsize) if fsize else 0
+                    sp = tap.speed()
                     files_tree.item(str(rid), values=(HOST_NICE[entries[rid]["host"]],
                                                       entries[rid]["name"], _fmt(fsize),
-                                                      f"downloading {p}%"))
+                                                      f"downloading {p}%" + (f"  ·  {_fmt(sp)}/s" if sp > 1 else "")))
             if state["thread"] is not None and state["thread"].is_alive():
                 root.after(400, tick)
 
@@ -8026,7 +8150,10 @@ def launch_app() -> None:
 
     threading.Thread(target=_auto_check, daemon=True).start()
 
-    fit_window(root, 780, 560)
+    root.resizable(True, True)  # the user can resize freely; the size is remembered
+    if not restore_geometry(root):
+        fit_window(root, 780, 560)
+    remember_geometry(root)
     try:
         root.mainloop()
     finally:
