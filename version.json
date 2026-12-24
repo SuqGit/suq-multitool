@@ -1,5 +1,5 @@
 {
-  "version": "1.4.8",
+  "version": "1.4.9",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "Update guard: warns and lists active transfers before the app closes to update."
+  "notes": "Resizable window that remembers size/position; per-share and per-file download speeds."
 }
