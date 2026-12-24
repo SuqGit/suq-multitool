@@ -1,5 +1,5 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "Resizable UI blocks: drag the sashes under links boxes, lists, queues and logs to resize them."
+  "notes": "Resizable UI blocks with drag-sashes in every tab; window/taskbar icon fixed."
 }
