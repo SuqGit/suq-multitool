@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.4.8** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+**Current version: 1.5.0** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
 [Update feed](version.json)
 
 ---
@@ -250,6 +250,13 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.0 patch notes
+
+**Resizable UI blocks**
+- Big blocks in every tab can now be resized by dragging: a slim sash handle sits at the bottom edge of the links box, paths list, show→folder panel, download queue, file lists and log areas (Transfer.it, Upload, Mega, Archive.org, Gofile, yt-dlp, Links, TitanCloud, Quick).
+- Drag down to grow a block, drag up to shrink it; your size sticks even when the window itself is resized. Blocks start at their natural size until you touch them.
+- The sash handle follows the theme colour so it stays visible in light and dark modes.
 
 ## 1.4.9 patch notes
 
