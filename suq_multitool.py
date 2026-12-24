@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -765,18 +765,42 @@ def set_app_icon(root) -> None:
     import tkinter as tk
     try:
         if getattr(sys, "frozen", False):
-            base = Path(sys.executable).resolve().parent
-            for cand in (base / "app.ico", base / "suq_multitool.ico", base / "icon.ico"):
-                if cand.exists():
-                    root.iconbitmap(default=str(cand))
+            # tk.PhotoImage cannot decode .ico (Tk reads GIF/PPM/PNG only), so
+            # decode the bundled ICO through PIL and hand Tk real PNG bytes.
+            # iconphoto then sets BOTH the title bar and the taskbar button on
+            # every Windows build (iconbitmap(default=...) alone leaves the
+            # generic folder icon). Keep a ref: a collected PhotoImage blanks
+            # the icon again.
+            import sys as _sys
+            try:
+                import io
+                from PIL import Image as _PILImage
+                base = Path(getattr(_sys, "_MEIPASS", Path(_sys.executable).resolve().parent))
+                for cand in (base / "app.ico", Path(_sys.executable).resolve().parent / "app.ico"):
+                    if not cand.exists():
+                        continue
+                    buf = io.BytesIO()
+                    _PILImage.open(str(cand)).resize((64, 64), _PILImage.LANCZOS).save(buf, format="PNG")
+                    img = tk.PhotoImage(data=buf.getvalue())
+                    root.iconphoto(True, img)
+                    root._suq_icon_img = img  # GC guard
                     return
-            root.iconbitmap(default=app_icon_ico())
+            except Exception:
+                pass
+            try:
+                root.iconbitmap(default=app_icon_ico())
+            except Exception:
+                pass
             return
         for cand in (APP_DIR / "logo-small-70.png", APP_DIR / "app_icon.png"):
             if cand.exists():
-                root.iconphoto(True, tk.PhotoImage(file=str(cand)))
+                img = tk.PhotoImage(file=str(cand))
+                root.iconphoto(True, img)
+                root._suq_icon_img = img  # GC guard
                 return
-        root.iconphoto(True, tk.PhotoImage(data=app_icon_png()))
+        img = tk.PhotoImage(data=app_icon_png())
+        root.iconphoto(True, img)
+        root._suq_icon_img = img  # GC guard
     except Exception:
         pass
 
@@ -3150,12 +3174,7 @@ def launch_gui(parent=None) -> None:
         root = tk.Tk()
         APP_ROOT = root
         root.title("Download")
-        icon = (APP_DIR / "logo-small-70.png")
-        if icon.exists():
-            try:
-                root.iconphoto(True, tk.PhotoImage(file=str(icon)))
-            except tk.TclError:
-                pass
+        set_app_icon(root)  # works frozen (embedded/generated ICO) and as a script
         root.geometry("980x680")
         root.minsize(780, 560)
         root.configure(bg=T("bg"))
