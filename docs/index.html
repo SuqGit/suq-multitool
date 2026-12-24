@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#300a24">
+<meta name="description" content="suq_multitool web edition: browse and download archive.org items, keep a link library. Part of the suq_multitool family.">
+<title>suq_multitool — Web edition</title>
+<link rel="manifest" href='data:application/manifest+json,{"name":"suq_multitool Web","short_name":"suq_web","start_url":".","display":"standalone","background_color":"%23300a24","theme_color":"%23300a24"}'>
+<style>
+  :root{
+    --bg:#f7f7f7; --fg:#241f31; --card:#ffffff; --cardbd:#dcd8d5;
+    --entry:#ffffff; --muted:#77767b; --accent:#e95420; --accentfg:#ffffff;
+    --hover:#f7ece7; --danger:#c0392b; --warn:#a05a00; --log:#ffffff;
+    --htop:#fbfaf9; --hbot:#f1efed; --hfg:#241f31; --hsub:#77767b;
+  }
+  body.dark{
+    --bg:#2b292e; --fg:#e8e4ea; --card:#323036; --cardbd:#4a444e;
+    --entry:#3a373d; --muted:#8b868f; --accent:#e95420; --accentfg:#ffffff;
+    --hover:#463d44; --danger:#e05a5a; --warn:#d9a04c; --log:#1c1a1f;
+    --htop:#45102f; --hbot:#300a24; --hfg:#f6eff3; --hsub:#c9a8bd;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0}
+  body{background:var(--bg); color:var(--fg);
+       font:15px/1.45 system-ui,"Segoe UI",Roboto,sans-serif;
+       padding-bottom:40px}
+  header{background:linear-gradient(180deg,var(--htop),var(--hbot));
+         color:var(--hfg); padding:14px 16px; display:flex;
+         align-items:center; gap:12px; border-bottom:1px solid var(--cardbd)}
+  .logo{width:44px;height:44px;flex:0 0 44px}
+  header h1{font-size:19px;margin:0;font-weight:600;letter-spacing:.2px}
+  header .sub{font-size:12px;color:var(--hsub);margin-top:2px}
+  .spacer{flex:1}
+  /* dark-mode pill toggle, like the desktop app */
+  .pill{width:52px;height:26px;border-radius:13px;background:var(--entry);
+        border:1px solid var(--cardbd);position:relative;cursor:pointer;flex:0 0 52px}
+  .pill .knob{position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;
+        background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.35);transition:left .15s}
+  body.dark .pill{background:var(--accent)}
+  body.dark .pill .knob{left:28px}
+  nav{display:flex;gap:6px;padding:10px 12px 0;flex-wrap:wrap}
+  nav button{border:1px solid var(--cardbd);background:var(--card);color:var(--fg);
+        padding:8px 16px;border-radius:8px 8px 0 0;cursor:pointer;font-size:14px}
+  nav button.on{background:var(--accent);color:var(--accentfg);border-color:var(--accent)}
+  main{padding:12px}
+  section{display:none}
+  section.on{display:block}
+  .card{background:var(--card);border:1px solid var(--cardbd);border-radius:10px;
+        padding:14px;margin-bottom:12px}
+  .card h2{margin:0 0 10px;font-size:16px}
+  input[type=text],input[type=url],input[type=date],select{
+        background:var(--entry);color:var(--fg);border:1px solid var(--cardbd);
+        border-radius:8px;padding:9px 10px;font-size:14px;width:100%}
+  input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .row input{flex:1;min-width:180px}
+  .btn{background:var(--entry);color:var(--fg);border:1px solid var(--cardbd);
+        border-radius:8px;padding:9px 14px;cursor:pointer;font-size:14px;white-space:nowrap}
+  .btn:hover{background:var(--hover)}
+  .btn.pri{background:var(--accent);color:var(--accentfg);border-color:var(--accent)}
+  .btn.sm{padding:4px 10px;font-size:12px;border-radius:6px}
+  .btn:disabled{opacity:.5;cursor:default}
+  .muted{color:var(--muted);font-size:12px}
+  .list{margin-top:10px}
+  .item{display:flex;align-items:center;gap:8px;padding:8px 6px;
+        border-bottom:1px solid var(--cardbd);flex-wrap:wrap}
+  .item:last-child{border-bottom:none}
+  .item .grow{flex:1;min-width:0;overflow-wrap:anywhere}
+  .item .t{font-size:14px}
+  .item .s{font-size:12px;color:var(--muted)}
+  .tag{font-size:11px;padding:2px 8px;border-radius:10px;background:var(--entry);
+       border:1px solid var(--cardbd);white-space:nowrap}
+  .tag.danger{color:var(--danger);border-color:var(--danger)}
+  .tag.warn{color:var(--warn);border-color:var(--warn)}
+  .tag.ok{color:#2e7d32;border-color:#2e7d32}
+  body.dark .tag.ok{color:#7fc97f;border-color:#7fc97f}
+  .files{max-height:420px;overflow:auto;margin-top:8px}
+  .note{font-size:13px;color:var(--muted);margin-top:8px}
+  .notice{border-left:3px solid var(--accent);background:var(--hover);
+          padding:8px 12px;border-radius:0 8px 8px 0;font-size:13px;margin:10px 0}
+  a{color:var(--accent)}
+  footer{text-align:center;color:var(--muted);font-size:12px;margin-top:24px}
+  @media (max-width:520px){ nav button{flex:1;text-align:center;padding:8px 4px} }
+</style>
+</head>
+<body>
+<header>
+  <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+    <rect x="2" y="2" width="44" height="44" rx="9" fill="#e95420"/>
+    <text x="12" y="35" font-family="Arial Black,Arial,sans-serif" font-weight="900"
+          font-size="27" fill="#fff">S</text>
+    <path d="M33 10 v14 M28 19 l5 6 5 -6" stroke="#fff" stroke-width="3.4"
+          fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M40 38 v-14 M35 29 l5 -6 5 6" stroke="#fff" stroke-width="3.4"
+          fill="none" stroke-linecap="round" stroke-linejoin="round" transform="translate(-7,0)"/>
+  </svg>
+  <div>
+    <h1>suq_multitool</h1>
+    <div class="sub">Web edition · archive.org downloads &amp; link library</div>
+  </div>
+  <div class="spacer"></div>
+  <div class="pill" id="modePill" title="Toggle dark mode" role="switch" aria-label="Dark mode">
+    <div class="knob"></div>
+  </div>
+</header>
+
+<nav>
+  <button data-tab="archive" class="on">Archive.org</button>
+  <button data-tab="links">Links</button>
+  <button data-tab="about">About</button>
+</nav>
+
+<main>
+  <!-- ============ ARCHIVE.ORG ============ -->
+  <section id="tab-archive" class="on">
+    <div class="card">
+      <h2>Search archive.org</h2>
+      <div class="row">
+        <input type="text" id="q" placeholder="Search, or paste an archive.org link / identifier">
+        <button class="btn pri" id="goBtn">Search</button>
+      </div>
+      <div class="note" id="arcStatus">Tip: an identifier like <b>wikipedia</b> or a
+        archive.org/details/… link opens the item directly.</div>
+      <div class="list" id="results"></div>
+    </div>
+    <div class="card" id="itemCard" style="display:none">
+      <h2 id="itemTitle">Item</h2>
+      <div class="row">
+        <span class="muted" id="itemMeta"></span>
+        <div class="spacer"></div>
+        <button class="btn sm" id="selAllBtn">Select all</button>
+        <button class="btn sm" id="saveAllBtn">＋ Save listed to Links</button>
+        <button class="btn pri" id="dlSelBtn" disabled>Download selected</button>
+      </div>
+      <div class="files" id="fileList"></div>
+      <div class="note">Files download straight from archive.org through your browser —
+        no account needed. Large items: tick a few files at a time; your browser may ask
+        permission for multiple downloads.</div>
+    </div>
+  </section>
+
+  <!-- ============ LINKS ============ -->
+  <section id="tab-links">
+    <div class="card">
+      <h2>Add a link</h2>
+      <div class="row">
+        <input type="text" id="lkName" placeholder="Name (optional)">
+        <input type="url" id="lkUrl" placeholder="https://…">
+        <input type="date" id="lkExp" style="max-width:160px" title="Expiry (optional)">
+        <button class="btn pri" id="lkAdd">Add</button>
+      </div>
+      <div class="note">Expiry is optional and only used for the colour warning — this is
+        a personal locker, nothing is uploaded anywhere.</div>
+    </div>
+    <div class="card">
+      <h2>Link library <span class="muted" id="lkCount"></span></h2>
+      <div class="row" style="margin-bottom:6px">
+        <button class="btn sm" id="lkExport">Export JSON</button>
+        <button class="btn sm" id="lkImportBtn">Import</button>
+        <input type="file" id="lkImport" accept=".json" style="display:none">
+      </div>
+      <div class="list" id="lkList"></div>
+    </div>
+  </section>
+
+  <!-- ============ ABOUT ============ -->
+  <section id="tab-about">
+    <div class="card">
+      <h2>What works here</h2>
+      <p style="margin:6px 0;font-size:14px">✅ <b>Archive.org</b> — real item browsing and
+      file downloads (the archive.org API allows browser requests)<br>
+      ✅ <b>Link library</b> — saved in your browser, exportable, expiry warnings<br>
+      ✅ <b>Installable</b> — browser menu → “Add to Home screen / Install app”</p>
+    </div>
+    <div class="card">
+      <h2>What needs the desktop app</h2>
+      <div class="notice">MEGA, Gofile, Transfer.it and TitanCloud block direct browser
+      requests (CORS) and some need account tokens or proof-of-work gates. Their APIs can
+      only be called from a real program — that’s what the Windows app does.</div>
+      <p style="font-size:14px">Desktop edition (one portable exe, all 8 downloaders):
+      <a href="https://github.com/SuqGit/suq-multitool/releases/latest">download from GitHub</a></p>
+    </div>
+    <div class="card">
+      <h2>About</h2>
+      <p class="muted" style="font-size:13px">suq_multitool Web edition 1.0 · part of the
+      suq_multitool family · single HTML file, no tracking, no server — everything runs and
+      stays on your device.<br>Built by Suq · <a href="https://github.com/SuqGit/suq-multitool">github.com/SuqGit/suq-multitool</a></p>
+    </div>
+  </section>
+</main>
+
+<footer>suq_multitool web edition · works offline once loaded · no data leaves your device except archive.org requests</footer>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
+
+/* ---------- theme ---------- */
+function applyTheme(dark){
+  document.body.classList.toggle("dark", dark);
+  localStorage.suq_web_dark = dark ? "1" : "0";
+}
+applyTheme(localStorage.suq_web_dark === "1");
+$("#modePill").addEventListener("click", () =>
+  applyTheme(!document.body.classList.contains("dark")));
+
+/* ---------- tabs ---------- */
+$$("nav button").forEach(b => b.addEventListener("click", () => {
+  $$("nav button").forEach(x => x.classList.remove("on"));
+  b.classList.add("on");
+  $$("main section").forEach(s => s.classList.remove("on"));
+  $("#tab-" + b.dataset.tab).classList.add("on");
+}));
+
+/* ---------- helpers ---------- */
+function fmtBytes(n){
+  if(!n || n < 0) return "";
+  const u=["B","KB","MB","GB","TB"]; let i=0;
+  while(n >= 1024 && i < u.length-1){ n/=1024; i++; }
+  return (i? n.toFixed(1): n) + " " + u[i];
+}
+function esc(s){ return String(s).replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c])); }
+function dlUrl(id, path){
+  return "https://archive.org/download/" + encodeURIComponent(id) + "/" +
+         path.split("/").map(encodeURIComponent).join("/");
+}
+function triggerDownload(url){
+  const a = document.createElement("a");
+  a.href = url; a.rel = "noopener";
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+/* ---------- links library ---------- */
+const Links = {
+  get(){ try{ return JSON.parse(localStorage.suq_web_links || "[]"); }catch(e){ return []; } },
+  set(v){ localStorage.suq_web_links = JSON.stringify(v); renderLinks(); }
+};
+function addLink(name, url, exp){
+  url = (url||"").trim();
+  if(!/^https?:\/\//i.test(url)) return alert("Enter a full http(s):// URL.");
+  const ls = Links.get();
+  ls.unshift({ name:(name||"").trim() || url, url, exp: exp||"",
+               added: new Date().toISOString().slice(0,10) });
+  Links.set(ls);
+}
+function renderLinks(){
+  const ls = Links.get();
+  $("#lkCount").textContent = ls.length ? "· " + ls.length + " saved" : "";
+  const box = $("#lkList");
+  box.innerHTML = ls.length ? "" : "<div class='muted' style='padding:8px 4px'>Nothing saved yet — add a link above, or use ＋ on any archive.org file.</div>";
+  const today = new Date(); today.setHours(0,0,0,0);
+  ls.forEach((l, i) => {
+    const row = document.createElement("div"); row.className = "item";
+    let tag = "";
+    if(l.exp){
+      const d = new Date(l.exp + "T00:00:00");
+      const days = Math.round((d - today) / 86400000);
+      if(days < 0) tag = "<span class='tag danger'>expired</span>";
+      else if(days <= 14) tag = "<span class='tag warn'>" + (days===0?"today":days+"d left") + "</span>";
+      else tag = "<span class='tag ok'>ok</span>";
+    }
+    row.innerHTML =
+      "<div class='grow'><div class='t'>" + esc(l.name) + "</div>" +
+      "<div class='s'>" + esc(l.url) + (l.exp ? " · expires " + esc(l.exp) : "") + "</div></div>" + tag +
+      "<button class='btn sm' data-a='open'>Open</button>" +
+      "<button class='btn sm' data-a='copy'>Copy</button>" +
+      "<button class='btn sm' data-a='del'>✕</button>";
+    row.querySelector("[data-a=open]").onclick = () => window.open(l.url, "_blank", "noopener");
+    row.querySelector("[data-a=copy]").onclick = e => {
+      navigator.clipboard.writeText(l.url).then(() => { e.target.textContent = "copied ✓";
+        setTimeout(() => e.target.textContent = "Copy", 900); }); };
+    row.querySelector("[data-a=del]").onclick = () => {
+      const a = Links.get(); a.splice(i,1); Links.set(a); };
+    box.appendChild(row);
+  });
+}
+$("#lkAdd").addEventListener("click", () => {
+  addLink($("#lkName").value, $("#lkUrl").value, $("#lkExp").value);
+  $("#lkName").value = $("#lkUrl").value = $("#lkExp").value = "";
+});
+$("#lkUrl").addEventListener("keydown", e => { if(e.key === "Enter") $("#lkAdd").click(); });
+$("#lkExport").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(Links.get(), null, 2)], {type:"application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "suq_links.json"; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+});
+$("#lkImportBtn").addEventListener("click", () => $("#lkImport").click());
+$("#lkImport").addEventListener("change", e => {
+  const f = e.target.files[0]; if(!f) return;
+  f.text().then(t => {
+    try{
+      const inc = JSON.parse(t);
+      if(!Array.isArray(inc)) throw 0;
+      const good = inc.filter(x => x && typeof x.url === "string");
+      const have = new Set(Links.get().map(x => x.url));
+      const add = good.filter(x => !have.has(x.url));
+      Links.set(Links.get().concat(add));
+      alert("Imported " + add.length + " link(s).");
+    }catch(_){ alert("That file is not a suq links JSON export."); }
+  });
+  e.target.value = "";
+});
+renderLinks();
+
+/* ---------- archive.org ---------- */
+let curItem = null;   // {id, meta}
+
+async function search(q){
+  const url = "https://archive.org/advancedsearch.php?q=" + encodeURIComponent(q) +
+    "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=downloads&fl%5B%5D=year" +
+    "&rows=25&page=1&output=json&sort%5B%5D=downloads+desc";
+  const r = await fetch(url);
+  if(!r.ok) throw new Error("archive.org search failed (" + r.status + ")");
+  const d = await r.json();
+  return (d.response && d.response.docs) || [];
+}
+
+async function loadMeta(id){
+  const r = await fetch("https://archive.org/metadata/" + encodeURIComponent(id));
+  if(!r.ok) throw new Error("item not found (" + r.status + ")");
+  return r.json();
+}
+
+function showResults(docs){
+  const box = $("#results");
+  box.innerHTML = "";
+  if(!docs.length){ box.innerHTML = "<div class='muted' style='padding:8px 4px'>No results.</div>"; return; }
+  docs.forEach(d => {
+    const row = document.createElement("div"); row.className = "item";
+    row.innerHTML =
+      "<div class='grow'><div class='t'>" + esc(d.title || d.identifier) + "</div>" +
+      "<div class='s'>" + esc(d.identifier) +
+      (d.year ? " · " + esc(d.year) : "") +
+      (d.downloads ? " · " + Number(d.downloads).toLocaleString() + " downloads" : "") +
+      "</div></div><button class='btn sm pri'>Open</button>";
+    row.querySelector("button").onclick = () => openItem(d.identifier);
+    box.appendChild(row);
+  });
+}
+
+async function openItem(id){
+  $("#arcStatus").textContent = "Loading item…";
+  try{
+    const meta = await loadMeta(id);
+    curItem = { id, meta };
+    const files = (meta.files || [])
+      .filter(f => f.name && !/^__ia_(thumb|mr1|mr2|xml)\b/.test(f.name) &&
+                   !/\.thumbs?\//.test(f.name) &&          // generated thumbnail folders
+                   !f.name.endsWith("/") &&                 // directory entries
+                   f.source !== "metadata" && f.source !== "database")
+      .map(f => ({ name:f.name, size:+f.size || 0, format:f.format || "" }))
+      .sort((a,b) => a.name.localeCompare(b.name));
+    $("#itemCard").style.display = "";
+    $("#itemTitle").textContent = (meta.metadata && meta.metadata.title) || id;
+    const total = files.reduce((s,f) => s + f.size, 0);
+    $("#itemMeta").textContent = files.length + " file(s) · " + fmtBytes(total);
+    const list = $("#fileList"); list.innerHTML = "";
+    files.forEach(f => {
+      const row = document.createElement("div"); row.className = "item";
+      row.innerHTML =
+        "<input type='checkbox' class='fchk'>" +
+        "<div class='grow'><div class='t'>" + esc(f.name) + "</div>" +
+        "<div class='s'>" + fmtBytes(f.size) + (f.format ? " · " + esc(f.format) : "") + "</div></div>" +
+        "<button class='btn sm' data-a='save'>＋</button>" +
+        "<button class='btn sm pri' data-a='dl'>Download</button>";
+      row.querySelector("[data-a=dl]").onclick = () => triggerDownload(dlUrl(id, f.name));
+      row.querySelector("[data-a=save]").onclick = () =>
+        addLink(f.name, dlUrl(id, f.name), "");
+      list.appendChild(row);
+    });
+    if(!files.length) list.innerHTML = "<div class='muted'>No downloadable files listed.</div>";
+    $("#arcStatus").textContent = "";
+    $("#itemCard").scrollIntoView({behavior:"smooth", block:"nearest"});
+  }catch(e){
+    $("#arcStatus").textContent = "⚠ " + e.message;
+  }
+}
+
+async function run(){
+  const q = $("#q").value.trim();
+  if(!q) return;
+  $("#results").innerHTML = "<div class='muted' style='padding:8px 4px'>Searching…</div>";
+  $("#itemCard").style.display = "none";
+  try{
+    // identifier-looking input (no spaces, archive-ish chars) -> try direct first
+    const m = q.match(/archive\.org\/details\/([^\/?#]+)/i);
+    const id = m ? m[1] : (/^[\w.\-:]+$/.test(q) ? q : "");
+    if(id){
+      try{ await openItem(id); return; }catch(e){ /* fall through to search */ }
+    }
+    const docs = await search(q);
+    showResults(docs);
+    $("#arcStatus").textContent = docs.length + " result(s).";
+  }catch(e){
+    $("#results").innerHTML = "";
+    $("#arcStatus").textContent = "⚠ " + e.message;
+  }
+}
+$("#goBtn").addEventListener("click", run);
+$("#q").addEventListener("keydown", e => { if(e.key === "Enter") run(); });
+$("#selAllBtn").addEventListener("click", () => {
+  const chks = $$("#fileList .fchk");
+  const anyOff = [...chks].some(c => !c.checked);
+  chks.forEach(c => c.checked = anyOff);
+  syncDlBtn();
+});
+$("#fileList").addEventListener("change", syncDlBtn);
+function syncDlBtn(){
+  const n = $$("#fileList .fchk:checked").length;
+  const b = $("#dlSelBtn");
+  b.disabled = !n;
+  b.textContent = n ? "Download " + n + " selected" : "Download selected";
+}
+$("#dlSelBtn").addEventListener("click", () => {
+  if(!curItem) return;
+  const rows = [...$$("#fileList .item")].filter(r => r.querySelector(".fchk").checked);
+  rows.forEach((r, i) => {
+    const name = r.querySelector(".t").textContent;
+    setTimeout(() => triggerDownload(dlUrl(curItem.id, name)), i * 900);
+  });
+});
+$("#saveAllBtn").addEventListener("click", () => {
+  if(!curItem) return;
+  const have = new Set(Links.get().map(x => x.url));
+  let n = 0;
+  $$("#fileList .item").forEach(r => {
+    const name = r.querySelector(".t").textContent;
+    const url = dlUrl(curItem.id, name);
+    if(!have.has(url)){ have.add(url); addLink(name, url, ""); n++; }
+  });
+  $("#saveAllBtn").textContent = n ? "＋ Saved " + n + " ✓" : "＋ Nothing new";
+  setTimeout(() => $("#saveAllBtn").textContent = "＋ Save listed to Links", 1600);
+});
+</script>
+</body>
+</html>
