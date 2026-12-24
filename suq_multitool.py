@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -4356,11 +4356,28 @@ def build_upload(parent) -> None:
                     upload_path = Path(items[0])
                     uiq.put(("log", f"Uploading folder: {upload_path.name}"))
                 else:
-                    temp_dir = tempfile.mkdtemp(prefix="transferit_")
+                    # Put the bundle dir on the same drive as the first file when
+                    # possible so hardlinks can succeed (no copy needed).
+                    _drv = Path(items[0]).drive.rstrip("\\\\/")
+                    temp_dir = None
+                    if _drv:
+                        for _cand in (Path(_drv) / "Users" / os.environ.get("USERNAME", "") / "AppData" / "Local" / "Temp",
+                                      Path(_drv) / "Temp"):
+                            if _cand.is_dir():
+                                try:
+                                    temp_dir = tempfile.mkdtemp(prefix="transferit_", dir=_cand)
+                                    break
+                                except OSError:
+                                    pass
+                    if not temp_dir:
+                        temp_dir = tempfile.mkdtemp(prefix="transferit_")
                     uiq.put(("log", f"Bundling {len(items)} item(s) into one transfer..."))
                     uiq.put(("status", "Bundling..."))
 
                     def link_into(src_path: Path, dest: Path) -> str:
+                        # Try links first (fast, no disk cost), but always fall
+                        # back to a real copy: hardlinks can't cross drives and
+                        # symlinks/junctions may be blocked on some systems.
                         if src_path.is_dir():
                             try:
                                 os.symlink(src_path, dest, target_is_directory=True)
@@ -4375,7 +4392,9 @@ def build_upload(parent) -> None:
                                 )
                                 if r.returncode == 0:
                                     return "junction"
-                            raise OSError(f"could not link {src_path.name}. No copy was made.")
+                            import shutil as _sh
+                            _sh.copytree(src_path, dest, symlinks=True, dirs_exist_ok=True)
+                            return "copied"
                         try:
                             os.link(src_path, dest)
                             return "linked"
@@ -4386,7 +4405,9 @@ def build_upload(parent) -> None:
                             return "linked"
                         except OSError:
                             pass
-                        raise OSError(f"could not link {src_path.name}. No copy was made.")
+                        import shutil as _sh
+                        _sh.copy2(src_path, dest)
+                        return "copied"
 
                     for i, src in enumerate(items, 1):
                         if state["stop"]:
