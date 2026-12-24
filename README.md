@@ -251,12 +251,12 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
 
-## 1.5.0 patch notes
+## 1.5.1 patch notes
 
 **Resizable UI blocks**
-- Big blocks in every tab can now be resized by dragging: a slim sash handle sits at the bottom edge of the links box, paths list, show→folder panel, download queue, file lists and log areas (Transfer.it, Upload, Mega, Archive.org, Gofile, yt-dlp, Links, TitanCloud, Quick).
-- Drag down to grow a block, drag up to shrink it; your size sticks even when the window itself is resized. Blocks start at their natural size until you touch them.
-- The sash handle follows the theme colour so it stays visible in light and dark modes.
+- Every major block in every tab (link boxes, path/show/file lists, queues, logs, the Links table) now has a drag-sash on its bottom edge: grab it and drag to make big blocks smaller or give small blocks more room.
+- Until you drag, blocks keep their natural size; once dragged, your height sticks — window resizes won't override it.
+- The app icon is back on the exe and taskbar.
 
 ## 1.4.9 patch notes
 
