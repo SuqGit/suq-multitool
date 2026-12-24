@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.4.9"
+APP_VERSION = "1.5.0"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -1599,6 +1599,8 @@ def retint(root) -> None:
             cls = w.winfo_class()
             if getattr(w, "_suq_card", False):
                 pass  # the card keeps its own surface color from the theme
+            elif getattr(w, "_suq_sash", False):
+                w.configure(bg=T("card_bd"))  # keep drag handles visible
             elif cls in ("Tk", "Toplevel", "Frame"):
                 w.configure(bg=T("bg"))
             elif cls == "Text":
@@ -1693,6 +1695,103 @@ def remember_geometry(root) -> None:
         box["job"] = root.after(900, _write)
 
     root.bind("<Configure>", _on_config)
+
+
+def make_block_resizable(block, min_h: int = 40, manager: str = "grid") -> None:
+    """Give a block a drag-sash on its bottom edge so the user can resize it.
+
+    Until the first drag the block keeps its natural size. Dragging the sash
+    pins the block to a pixel height and zeroes its grid row's weight, so a
+    later window resize cannot override the user's choice. Pass frames
+    (LabelFrames, host frames); leaf widgets like Text/Treeview should be
+    gridded inside a host frame first. ``manager`` is the geometry manager
+    the block uses for ITS OWN children (Tk forbids mixing pack and grid in
+    one parent, so the sash must join whichever one is already in use).
+    """
+    import tkinter as tk
+
+    st = {"frozen": False, "h": 0, "y0": 0, "h0": 0}
+
+    def freeze() -> None:
+        """Pin the block at its CURRENT height so later window resizes don't
+        override the user's layout. Safe to call repeatedly."""
+        if st["frozen"]:
+            return
+        st["frozen"] = True
+        try:
+            st["h"] = block.winfo_height() or block.winfo_reqheight() or min_h
+        except Exception:
+            st["h"] = min_h
+        try:
+            if manager == "pack":
+                block.pack_propagate(False)
+            else:
+                info = block.grid_info()
+                block.master.grid_rowconfigure(int(info.get("row", 0)), weight=0)
+                block.grid_propagate(False)
+        except Exception:
+            pass
+        try:
+            block.configure(height=st["h"])
+        except Exception:
+            pass
+        # Re-wire the block's OWN children so the content row fills the space
+        # above the sash instead of being squashed into it. (Without this the
+        # content stays at its requested height and the block just grows empty.)
+        try:
+            srow = int(sash.grid_info().get("row", 999))
+            for c in block.winfo_children():
+                if c is sash:
+                    continue
+                try:
+                    ci = c.grid_info()
+                    crow = int(ci.get("row", 0))
+                    if crow < srow:
+                        block.grid_rowconfigure(crow, weight=1)
+                        if ci.get("sticky"):
+                            c.grid(sticky="nsew")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def press(e) -> None:
+        freeze()
+        st["y0"] = e.y_root
+        st["h0"] = block.winfo_height() or st["h"]
+
+    def drag(e) -> None:
+        if not st["frozen"]:
+            return
+        st["h"] = max(min_h, st["h0"] + (e.y_root - st["y0"]))
+        try:
+            block.configure(height=st["h"])
+        except Exception:
+            pass
+
+    sash = tk.Frame(block, height=5, bg=T("card_bd"), cursor="sb_v_double_arrow")
+    sash._suq_sash = True  # retint keeps this a visible handle colour
+    try:
+        if manager == "pack":
+            sash.pack(side="bottom", fill="x")
+        else:
+            # content rows are 0..N; put the sash on the row right after the
+            # highest content row so it never sits between content rows
+            maxrow = 0
+            for c in block.winfo_children():
+                try:
+                    maxrow = max(maxrow, int(c.grid_info().get("row", 0)))
+                except Exception:
+                    pass
+            sash.grid(row=maxrow + 1, column=0, columnspan=10, sticky="ew")
+    except Exception:
+        pass
+    sash.bind("<ButtonPress-1>", press, add="+")
+    sash.bind("<B1-Motion>", drag, add="+")
+    # No <Map> freeze: ttk frames don't emit it, and freezing on the first
+    # <Configure> would pin the block at its collapsed height before layout
+    # completes. The block stays naturally sized until the user drags the
+    # sash; press() then captures the real height and pins it from there.
 
 
 # Five editions, each with a light and a dark variant ("<fam>" / "<fam>-dark").
@@ -3094,6 +3193,7 @@ def launch_gui(parent=None) -> None:
     links_wrap = ttk.Frame(frm)
     links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
     links_wrap.columnconfigure(0, weight=1)
+    make_block_resizable(links_wrap)
     url_box = tk.Text(
         links_wrap, height=2, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
         font=("Consolas", 10), relief="flat", wrap="none",
@@ -3117,6 +3217,7 @@ def launch_gui(parent=None) -> None:
     path_frame = ttk.Frame(frm)
     path_frame.grid(row=1, column=1, sticky="nsew", pady=4)
     path_frame.columnconfigure(0, weight=1)
+    make_block_resizable(path_frame)
     path_list = tk.Listbox(
         path_frame, height=2, bg=T("entry"), fg=T("fg"),
         selectbackground=T("accent"), selectforeground="white",
@@ -3208,6 +3309,7 @@ def launch_gui(parent=None) -> None:
     shows_wrap = ttk.LabelFrame(frm, text="Show  ->  folder")
     shows_wrap.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=2)
     frm.rowconfigure(6, weight=1)
+    make_block_resizable(shows_wrap, manager="pack")  # its canvas+scrollbar are packed
     canvas = tk.Canvas(shows_wrap, bg=T("bg"), highlightthickness=0, height=80)
     scroll = ttk.Scrollbar(shows_wrap, orient="vertical", command=canvas.yview)
     show_box = ttk.Frame(canvas)
@@ -3232,11 +3334,17 @@ def launch_gui(parent=None) -> None:
     q_list.grid(row=0, column=0, sticky="nsew")
     q_btns = ttk.Frame(queue_wrap)
     q_btns.grid(row=0, column=1, sticky="ns", padx=(6, 0))
+    make_block_resizable(queue_wrap)
 
-    log = tk.Text(frm, height=4, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log_host = ttk.Frame(frm)
+    log = tk.Text(log_host, height=4, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 9), relief="flat", wrap="none")
-    log.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=4)
+    log_host.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=4)
+    log_host.rowconfigure(0, weight=1)
+    log_host.columnconfigure(0, weight=1)
+    log.grid(row=0, column=0, sticky="nsew")
     frm.rowconfigure(8, weight=1)
+    make_block_resizable(log_host)
 
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
@@ -3964,6 +4072,7 @@ def build_upload(parent) -> None:
     list_frame.grid(row=0, column=1, sticky="nsew", pady=(0, 4), padx=(0, 8))
     list_frame.columnconfigure(0, weight=1)
     list_frame.rowconfigure(0, weight=1)
+    make_block_resizable(list_frame)
     listbox = tk.Listbox(
         list_frame, height=4, bg=ENTRY_BG, fg=T("fg"),
         selectbackground=ACCENT, selectforeground="white",
@@ -4089,13 +4198,18 @@ def build_upload(parent) -> None:
     _vista_bar(bar)
     bar.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(6, 2))
     ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
+    log_host = ttk.Frame(frm)
     log = tk.Text(
-        frm, height=5, bg=LOG_BG, fg=T("log_fg"), insertbackground=T("fg"),
+        log_host, height=5, bg=LOG_BG, fg=T("log_fg"), insertbackground=T("fg"),
         font=("Consolas", 10), relief="flat", wrap="word", state="disabled",
     )
-    log.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=4)
+    log_host.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=4)
+    log_host.rowconfigure(0, weight=1)
+    log_host.columnconfigure(0, weight=1)
+    log.grid(row=0, column=0, sticky="nsew")
     frm.rowconfigure(0, weight=1)
     frm.rowconfigure(8, weight=1)
+    make_block_resizable(log_host)
 
     buttons = ttk.Frame(frm)
     buttons.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(8, 0))
@@ -4409,10 +4523,15 @@ def build_mega(parent) -> None:
     buttons = ttk.Frame(frm)
     buttons.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
-    log = tk.Text(frm, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log_host = ttk.Frame(frm)
+    log = tk.Text(log_host, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
-    log.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.rowconfigure(0, weight=1)
+    log_host.columnconfigure(0, weight=1)
+    log.grid(row=0, column=0, sticky="nsew")
     frm.rowconfigure(3, weight=1)
+    make_block_resizable(log_host)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
     bar.grid(row=4, column=0, columnspan=3, sticky="ew")
@@ -4594,10 +4713,15 @@ def build_archive(parent) -> None:
     buttons = ttk.Frame(frm)
     buttons.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
-    log = tk.Text(frm, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log_host = ttk.Frame(frm)
+    log = tk.Text(log_host, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
-    log.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.grid(row=4, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.rowconfigure(0, weight=1)
+    log_host.columnconfigure(0, weight=1)
+    log.grid(row=0, column=0, sticky="nsew")
     frm.rowconfigure(4, weight=1)
+    make_block_resizable(log_host)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
     bar.grid(row=5, column=0, columnspan=3, sticky="ew")
@@ -4985,6 +5109,7 @@ def build_gofile(parent) -> None:
     links_wrap = ttk.Frame(frm)
     links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
     links_wrap.columnconfigure(0, weight=1)
+    make_block_resizable(links_wrap)
     box = tk.Text(
         links_wrap, height=4, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
         font=("Consolas", 10), relief="flat", wrap="none",
@@ -5045,10 +5170,15 @@ def build_gofile(parent) -> None:
     buttons = ttk.Frame(frm)
     buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
-    log = tk.Text(frm, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log_host = ttk.Frame(frm)
+    log = tk.Text(log_host, height=6, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
-    log.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.rowconfigure(0, weight=1)
+    log_host.columnconfigure(0, weight=1)
+    log.grid(row=0, column=0, sticky="nsew")
     frm.rowconfigure(5, weight=1)
+    make_block_resizable(log_host)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
     bar.grid(row=6, column=0, columnspan=3, sticky="ew")
@@ -5544,10 +5674,15 @@ def build_ytdlp(parent) -> None:
     buttons = ttk.Frame(frm)
     buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
-    log = tk.Text(frm, height=7, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log_host = ttk.Frame(frm)
+    log = tk.Text(log_host, height=7, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
-    log.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.rowconfigure(0, weight=1)
+    log_host.columnconfigure(0, weight=1)
+    log.grid(row=0, column=0, sticky="nsew")
     frm.rowconfigure(5, weight=1)
+    make_block_resizable(log_host)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
     bar.grid(row=6, column=0, columnspan=3, sticky="ew")
@@ -6248,7 +6383,8 @@ def build_links(parent) -> None:
     ttk.Checkbutton(filt, text="History (downloaded only)", variable=history_var).pack(side="left", padx=(4, 0))
 
     cols = ("kind", "service", "title", "size", "status", "created", "left", "url")
-    tree = ttk.Treeview(frm, columns=cols, show="headings", height=8)
+    tree_host = ttk.Frame(frm)
+    tree = ttk.Treeview(tree_host, columns=cols, show="headings", height=8)
     configure_tree_tags(tree)
     for c, w, label, stretch in (
         ("kind", 60, "Kind", False),
@@ -6262,10 +6398,14 @@ def build_links(parent) -> None:
     ):
         tree.heading(c, text=label)
         tree.column(c, width=w, stretch=stretch)
-    tree.grid(row=2, column=0, sticky="nsew")
-    sb = ttk.Scrollbar(frm, orient="vertical", command=tree.yview)
+    tree_host.grid(row=2, column=0, sticky="nsew")
+    tree_host.rowconfigure(0, weight=1)
+    tree_host.columnconfigure(0, weight=1)
+    tree.grid(row=0, column=0, sticky="nsew")
+    sb = ttk.Scrollbar(tree_host, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=sb.set)
-    sb.grid(row=2, column=1, sticky="ns")
+    sb.grid(row=0, column=1, sticky="ns")
+    make_block_resizable(tree_host)
 
     status = tk.StringVar(value="")
     ttk.Label(frm, textvariable=status).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
@@ -6791,6 +6931,7 @@ def build_titancloud(parent) -> None:
     links_wrap = ttk.Frame(frm)
     links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
     links_wrap.columnconfigure(0, weight=1)
+    make_block_resizable(links_wrap)
     box = tk.Text(
         links_wrap, height=3, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
         font=("Consolas", 10), relief="flat", wrap="none",
@@ -6843,6 +6984,7 @@ def build_titancloud(parent) -> None:
     clr_btn.pack(side="left")
     files_wrap = ttk.Frame(frm)
     files_wrap.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=(0, 4))
+    make_block_resizable(files_wrap)
     files_wrap.columnconfigure(0, weight=1)
     files_tree = ttk.Treeview(files_wrap, columns=("name", "size", "status"),
                               show="headings", height=4)
@@ -6857,10 +6999,15 @@ def build_titancloud(parent) -> None:
     files_tree.configure(yscrollcommand=files_sb.set)
     files_sb.grid(row=0, column=1, sticky="ns")
 
-    log = tk.Text(frm, height=5, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log_host = ttk.Frame(frm)
+    log = tk.Text(log_host, height=5, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
-    log.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.rowconfigure(0, weight=1)
+    log_host.columnconfigure(0, weight=1)
+    log.grid(row=0, column=0, sticky="nsew")
     frm.rowconfigure(6, weight=1)
+    make_block_resizable(log_host)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
     bar.grid(row=7, column=0, columnspan=3, sticky="ew")
@@ -7261,6 +7408,7 @@ def build_quick(parent) -> None:
     links_wrap = ttk.Frame(frm)
     links_wrap.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
     links_wrap.columnconfigure(0, weight=1)
+    make_block_resizable(links_wrap)
     box = tk.Text(
         links_wrap, height=3, bg=T("entry"), fg=T("fg"), insertbackground=T("fg"),
         font=("Consolas", 10), relief="flat", wrap="none",
@@ -7315,6 +7463,7 @@ def build_quick(parent) -> None:
     clr_btn.pack(side="left")
     files_wrap = ttk.Frame(frm)
     files_wrap.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=(0, 4))
+    make_block_resizable(files_wrap)
     files_wrap.columnconfigure(0, weight=1)
     files_tree = ttk.Treeview(files_wrap, columns=("host", "name", "size", "status"),
                               show="headings", height=4)
@@ -7331,10 +7480,15 @@ def build_quick(parent) -> None:
     files_tree.configure(yscrollcommand=files_sb.set)
     files_sb.grid(row=0, column=1, sticky="ns")
 
-    log = tk.Text(frm, height=5, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+    log_host = ttk.Frame(frm)
+    log = tk.Text(log_host, height=5, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
                   font=("Consolas", 10), relief="flat", wrap="word")
-    log.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.rowconfigure(0, weight=1)
+    log_host.columnconfigure(0, weight=1)
+    log.grid(row=0, column=0, sticky="nsew")
     frm.rowconfigure(6, weight=1)
+    make_block_resizable(log_host)
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     _vista_bar(bar)
     bar.grid(row=7, column=0, columnspan=3, sticky="ew")
