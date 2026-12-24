@@ -251,6 +251,15 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
 
+## 1.4.9 patch notes
+
+**Window**
+- The window is now freely resizable, and its **size and position are remembered** between runs — resize once, and every reopen comes back exactly how you left it. A size that no longer fits the screen (e.g. from another monitor) falls back to the auto-fit.
+
+**Per-file / per-share download speed**
+- **Transfer.it**: each queue row now shows the live speed of that share while it downloads (e.g. `⏳ Abc123  4 files  1.2 GB  downloading · 8.4 MB/s`) — selected rows survive the refresh.
+- **TitanCloud / Quick**: the file list row for the file being downloaded now shows its own speed next to the percentage.
+
 ## 1.4.8 patch notes
 
 **Update guard**
