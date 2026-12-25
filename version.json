@@ -1,5 +1,5 @@
 {
-  "version": "1.5.2",
+  "version": "1.5.3",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "Upload fix: bundling multiple items no longer fails with \"could not link\" \u2014 falls back to a real copy when hardlinks/symlinks/junctions are unavailable (e.g. files on another drive). Bundle folder is now created on the same drive as your first file so hardlinks succeed more often."
+  "notes": "New MinariDrive tab: browse the minaridrive.qzz.io catalog with posters, search and filters; click a title to see synopsis + release options; pick releases and download \u2014 hosts routed through transfer.it / TitanCloud / gofile / mega.nz / archive.org automatically. Cloudflare-aware with Wayback Machine fallback."
 }
