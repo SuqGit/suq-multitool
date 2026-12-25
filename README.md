@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.2** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+**Current version: 1.5.3** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
 [Update feed](version.json)
 
 ---
@@ -61,7 +61,13 @@ Browse and download public MEGA links and folders.
 Browse and download Gofile folders — account token or guest access.
 
 ### TitanCloud
-Work in progress — pack support is being built and tested.
+Download titancloud.site zfile shares — the anti-bot proof-of-work gate is solved automatically.
+
+### MinariDrive
+Browse the MinariDrive catalog (movies & TV) with TMDB posters, search and
+filters (genre, year, type, sort). Click a title to see its synopsis and
+release options, pick the ones you want, and download them — hosts are routed
+through transfer.it, TitanCloud, gofile, mega.nz or archive.org automatically.
 
 ### Archive.org
 Download from Archive.org.
@@ -189,11 +195,26 @@ Uses a guest account automatically — no login.
 
 ---
 
-### TitanCloud — coming soon
+### TitanCloud — zfile shares
 
 ![TitanCloud tab](tabs/tab_titancloud.png)
 
-Placeholder for now: pack listing and downloading will live here in a future update.
+1. Paste one or more `titancloud.site/zfile/` links, one per line.
+2. **Add to list** resolves each share (the proof-of-work gate is solved automatically), then **Download**.
+
+---
+
+### MinariDrive — browse, pick, download
+
+The MinariDrive catalog of movies and TV shows, with posters and ratings from
+TMDB. Search, filter by genre/year/type, sort by newest/popular/rating,
+click a title for its synopsis and release list (season, quality, size,
+audio, codec), select the releases you want and press **Download selected** —
+each host link is routed through the matching engine (transfer.it decrypts,
+TitanCloud solves the gate, gofile uses a guest account, mega.nz and
+archive.org work as usual). If the site's Cloudflare challenge blocks your
+network, the catalog falls back to the Wayback Machine's latest snapshot and
+shows an "archived copy" badge.
 
 ---
 
@@ -250,6 +271,16 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.3 patch notes
+
+**New tab: MinariDrive**
+- Browse the minaridrive.qzz.io catalog with poster grid, TMDB ratings, search and genre/year/type/sort filters (paginated, straight from the site's JSON API).
+- Click a title → detail pane with big poster, synopsis, chips and uploader notes; its release table lets you pick individual seasons/quality options (Ctrl+click multi-select).
+- **Download selected** routes every host link through the matching engine: transfer.it (decrypted, multi-connection), TitanCloud (PoW), gofile (guest), mega.nz, archive.org, or plain direct files. Multiup/Telegram links open in your browser.
+- Successfully downloaded files are indexed into the Links tab automatically.
+- Cloudflare-aware: direct API calls first, transparent Wayback Machine fallback with an "archived copy" badge when challenged.
+- Poster grid, detail pane, release table and log are all resizable like the rest of the app.
 
 ## 1.5.2 patch notes
 
