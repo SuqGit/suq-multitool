@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -5490,6 +5490,209 @@ def find_ffmpeg() -> str | None:
     return None
 
 
+def find_ffprobe() -> str | None:
+    """Locate ffprobe next to ffmpeg, on PATH, or in the usual install spots."""
+    ff = find_ffmpeg()
+    if ff:
+        sib = Path(ff).parent / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
+        if sib.exists():
+            return str(sib)
+    import shutil
+    found = shutil.which("ffprobe") or shutil.which("ffprobe.exe")
+    if found:
+        return found
+    if ff:
+        p = Path(ff)
+        for cand in (p.parent / "ffprobe.exe", p.parent / "ffprobe"):
+            if cand.exists():
+                return str(cand)
+    return None
+
+
+def ffprobe_duration(path: Path) -> float:
+    """Media duration in seconds via ffprobe, or 0.0 if it can't be read."""
+    probe = find_ffprobe()
+    if not probe:
+        return 0.0
+    import subprocess
+    try:
+        r = subprocess.run(
+            [probe, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            capture_output=True, text=True, timeout=30)
+        return float((r.stdout or "").strip() or 0)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+# --- Plex-friendly renaming ------------------------------------------------
+
+VIDEO_EXTS = {".mkv", ".mp4", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".mpg", ".mpeg"}
+
+# junk that Plex matchers choke on, or that just clutters a library name
+_PLEX_JUNK = re.compile(
+    r"\s*[\[\(]\s*(?:"
+    r"\d{3,4}p|\d+[kK]|60fps|\d+fps|hd|fhd|uhd|hq|vq|"
+    r"official(?:\s*(?:video|music video|audio|full))?|"
+    r"music video|lyric[s]?\s*video|audio|visual|mv|m\.?v|"
+    r"remaster(?:ed)?|extended|uncensored|explicit|"
+    r"web(?:-|\s)?(?:rip|dl|cap|src)|webrip|bluray|brrip|dvd(?:rip)?|hdrip|dvdscr|hdtv|"
+    r"x264|x265|h ?264|h ?265|hevc|avc|av1|vp9|"
+    r"aac|mp3|opus|flac|\d{3}\s?kbps|"
+    r"subbed?|subs?|eng(?:lish)?|multi|dual audio|"
+    r"(?:the\s)?movie|full\s?(?:movie|episode|video)|"
+    r"trailer|teaser|clip|short|shorts|preview|reaction|review"
+    r")[\)\]]",
+    re.IGNORECASE,
+)
+
+# bare (unbracketed) scene-release tokens: "720p WEB-DL x264 AAC", "HDTV x264-ROTG"
+_PLEX_BARE_JUNK = re.compile(
+    r"(?:\s|^)(?:"
+    r"\d{3,4}p|\d+[kK](?:\s?fps)?|\d+fps|10bit|8bit|"
+    r"web-?dl(?:rip)?|webrip|web-?cap|hdrip|bluray|brrip|hdtv|dvdscr(?:eener)?|dvdrip|"
+    r"x264|x265|h\.?264|h\.?265|hevc|avc|av1|vp9|"
+    r"aac2?0?|mp3|opus|flac|ddp?5\.?1|atmos|"
+    r"proper|repack(?:ed)?|internal|remux|UNRATED|extended|subbed"
+    r")(?:-[A-Za-z0-9]+)*(?=\s|$)",
+    re.IGNORECASE,
+)
+
+_PLEX_SEASON_EP = re.compile(r"\bs(\d{1,2})\s*e(\d{1,3})\b", re.IGNORECASE)
+_PLEX_SEASON_EP_ALT = re.compile(r"\b(\d{1,2})x(\d{2,3})\b")  # 1x02 style
+_PLEX_YEAR = re.compile(r"\b(19\d{2}|20\d{2})\b")
+_PLEX_BAD_CHARS = re.compile(r'[<>:"/\\|?*]+')
+
+
+def plex_clean_name(stem: str) -> str:
+    """Turn a messy download name into something Plex's matchers like.
+
+    Strips resolution/codec/source/quality tags in brackets, collapses
+    separators, removes characters illegal on Windows, and tidies spacing.
+    """
+    name = stem
+    name = _PLEX_BAD_CHARS.sub(" ", name)
+    name = name.replace("_", " ")
+    # dot-separated release names first, so the junk passes below can see the tokens:
+    # "The.Matrix.1999.1080p" -> "The Matrix 1999 1080p"
+    name = re.sub(r"(?<=\w)\.(?=\w)", " ", name)
+    # drop trailing release-group tags like "-[YTS.AM]" or " [RarBG]" FIRST,
+    # before the junk passes (their trailing "-" would otherwise block matches)
+    name = re.sub(r"\s*[-\u2013\u2014]?\s*\[[A-Za-z0-9 .&'-]{1,30}\]\s*$", "", name)
+    # drop bracketed junk tags (repeat: some names stack several)
+    for _ in range(4):
+        new = _PLEX_JUNK.sub(" ", name)
+        if new == name:
+            break
+        name = new
+    # drop bare scene-release junk (repeat: tags can chain, e.g. "720p WEB-DL x264 AAC")
+    for _ in range(6):
+        new = _PLEX_BARE_JUNK.sub(" ", name)
+        if new == name:
+            break
+        name = new
+    # drop leading channel-style prefixes like "[Channel] - "
+    name = re.sub(r"^\s*[\[\(][^\)\]]{1,40}[\)\]]\s*[-:]?\s*", " ", name)
+    name = re.sub(r"\s*[\-\u2013\u2014]\s*$", "", name)          # trailing dash
+    name = re.sub(r"^\s*[-\u2013\u2014]\s*", "", name)           # leading dash
+    name = re.sub(r"\s{2,}", " ", name).strip(" .-")
+    return name or stem
+
+
+def plex_plan(folder: Path) -> list[tuple[Path, Path]]:
+    """Scan folder for video files and return (old, new) rename pairs.
+
+    Plex conventions applied:
+    - junk tags removed, illegal characters stripped
+    - SxxExx kept and normalised so episodes group into the right season
+    - a bare 4-digit year near the end becomes "(Year)" for movie matching
+    - names that already match are skipped
+    """
+    plan: list[tuple[Path, Path]] = []
+    if not folder.is_dir():
+        return plan
+    taken: set[str] = set()
+    for p in sorted(folder.iterdir()):
+        if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
+            continue
+        stem = p.stem
+        clean = plex_clean_name(stem)
+        # normalise season/episode tokens: "s1e2" -> "S01E02"
+        m = _PLEX_SEASON_EP.search(clean)
+        if m:
+            clean = _PLEX_SEASON_EP.sub(
+                lambda mm: f"S{int(mm.group(1)):02d}E{int(mm.group(2)):02d}", clean)
+        else:
+            m2 = _PLEX_SEASON_EP_ALT.search(clean)
+            if m2:
+                clean = _PLEX_SEASON_EP_ALT.sub(
+                    lambda mm: f"S{int(mm.group(1)):02d}E{int(mm.group(2)):02d}", clean)
+        # movie year: "Movie 2024" or "Movie 2024 1080p" -> "Movie (2024)"
+        if not _PLEX_SEASON_EP.search(clean):
+            ym = _PLEX_YEAR.search(clean)
+            if ym and (ym.end() >= len(clean) - 1 or clean[ym.end():ym.end() + 2].strip().startswith(" ")):
+                y = ym.group(1)
+                before = clean[:ym.start()].strip(" -.")
+                after = clean[ym.end():].strip(" -.")
+                if before and not after:
+                    clean = f"{before} ({y})"
+        new_name = clean + p.suffix.lower()
+        # collision guard
+        base, n = clean, 1
+        while new_name.lower() in taken or (folder / new_name).exists() and (folder / new_name) != p:
+            n += 1
+            new_name = f"{base} ({n}){p.suffix.lower()}"
+        taken.add(new_name.lower())
+        if new_name != p.name:
+            plan.append((p, folder / new_name))
+    return plan
+
+
+# --- ffmpeg target-size compression ----------------------------------------
+
+
+def ffmpeg_target_cmd(ffmpeg: str, src: Path, dst: Path, target_mb: float,
+                      duration_s: float, resolution: int | None = None,
+                      preset: str = "medium") -> list[str] | None:
+    """Build an ffmpeg command that forces the output under target_mb.
+
+    Splits the budget: audio gets 128k AAC, the rest goes to video at a
+    computed bitrate. Optional resolution cap scales the video down first,
+    which is the single biggest size lever. Returns None when the duration
+    is unknown (can't compute a bitrate then).
+    """
+    if duration_s <= 0:
+        return None
+    audio_kbps = 128
+    total_kbps = (target_mb * 1024 * 1024 * 8) / duration_s / 1000  # kilobits/sec
+    video_kbps = total_kbps - audio_kbps
+    if video_kbps < 100:
+        video_kbps = 100  # floor: below this the picture is unwatchable anyway
+    cmd = [ffmpeg, "-y", "-i", str(src)]
+    if resolution:
+        cmd += ["-vf", f"scale=-2:'min({resolution},ih)'"]
+    cmd += [
+        "-c:v", "libx264", "-preset", preset,
+        "-b:v", f"{int(video_kbps)}k", "-maxrate", f"{int(video_kbps * 1.06)}k",
+        "-bufsize", f"{int(video_kbps * 2)}k",
+        "-c:a", "aac", "-b:a", f"{audio_kbps}k",
+        "-movflags", "+faststart",
+        str(dst),
+    ]
+    return cmd
+
+
+def ffmpeg_progress_pct(line: str, duration_s: float) -> float | None:
+    """Parse ffmpeg's progress line (time=00:01:23.45) into a percent."""
+    if duration_s <= 0:
+        return None
+    m = re.search(r"time=(\d+):(\d{2}):(\d{2}\.?\d*)", line)
+    if not m:
+        return None
+    secs = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return max(0.0, min(100.0, secs / duration_s * 100))
+
+
 def _dl(url: str, dest: Path, log) -> None:
     """Download url to dest. Tries the default TLS context, then certifi,
     then (broken/missing CA stores only) an unverified context, then
@@ -5727,6 +5930,68 @@ def build_ytdlp(parent) -> None:
     _vista_bar(bar)
     bar.grid(row=6, column=0, columnspan=3, sticky="ew")
     ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
+
+    # --- Plex rename block -------------------------------------------------
+    ren_host = ttk.LabelFrame(frm, text="Plex rename", padding=(10, 6))
+    ren_host.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=(10, 0))
+    ren_host.columnconfigure(1, weight=1)
+    ren_list_host = ttk.Frame(ren_host)
+    ren_list_host.grid(row=1, column=0, columnspan=3, sticky="nsew", pady=(4, 4))
+    ren_list_host.columnconfigure(0, weight=1)
+    ren_list_host.rowconfigure(0, weight=1)
+    ren_preview = tk.Text(ren_list_host, height=5, bg=T("log"), fg=T("log_fg"),
+                          insertbackground=T("fg"), font=("Consolas", 9),
+                          relief="flat", wrap="none", state="disabled")
+    ren_sb = ttk.Scrollbar(ren_list_host, orient="vertical", command=ren_preview.yview)
+    ren_preview.configure(yscrollcommand=ren_sb.set)
+    ren_preview.grid(row=0, column=0, sticky="nsew")
+    ren_sb.grid(row=0, column=1, sticky="ns")
+    make_block_resizable(ren_list_host)
+
+    ren_state = {"plan": [], "folder": None}
+
+    def ren_scan() -> None:
+        folder = Path(path_var.get().strip() or ".")
+        if not folder.is_dir():
+            messagebox.showinfo("Plex rename", "Choose a valid download folder first.")
+            return
+        plan = plex_plan(folder)
+        ren_state["plan"] = plan
+        ren_state["folder"] = folder
+        ren_preview.configure(state="normal")
+        ren_preview.delete("1.0", "end")
+        if not plan:
+            ren_preview.insert("end", "Nothing to rename - every file is already Plex-friendly.\n")
+            status_var.set("Plex rename: nothing to do")
+        else:
+            for old, new in plan:
+                ren_preview.insert("end", f"{old.name}\n    -> {new.name}\n")
+            status_var.set(f"Plex rename: {len(plan)} file(s) ready")
+        ren_preview.configure(state="disabled")
+
+    def ren_apply() -> None:
+        plan = ren_state.get("plan") or []
+        if not plan:
+            status_var.set("Scan first - no rename plan yet.")
+            return
+        done = 0
+        for old, new in plan:
+            try:
+                if old.exists() and not new.exists():
+                    old.rename(new)
+                    done += 1
+            except OSError as exc:
+                write(f"Rename failed: {old.name}: {exc}")
+        toast(f"Renamed {done} file(s) for Plex", "ok")
+        status_var.set(f"Plex rename: {done} file(s) renamed")
+        ren_scan()
+
+    ren_btns = ttk.Frame(ren_host)
+    ren_btns.grid(row=0, column=0, columnspan=3, sticky="ew")
+    ttk.Button(ren_btns, text="Scan folder", command=ren_scan).pack(side="left")
+    ttk.Button(ren_btns, text="Apply rename", style="Accent.TButton", command=ren_apply).pack(side="left", padx=8)
+    ttk.Label(ren_btns, text="Cleans junk tags, fixes SxxExx, adds (Year) for movies",
+              foreground=T("disabled"), font=("Segoe UI", 9)).pack(side="left", padx=(8, 0))
 
     def write(text: str) -> None:
         log.insert("end", text + "\n")
@@ -6382,6 +6647,285 @@ def import_suqp(parent) -> None:
     ttk.Label(row, textvariable=status_var, foreground=T("disabled")).pack(side="left")
     ttk.Button(row, text="Import", command=do_import).pack(side="right")
     ttk.Button(row, text="Cancel", command=win.destroy).pack(side="right", padx=8)
+
+
+def build_compress(parent) -> None:
+    """VideoProc-AI-style compressor: pick files, give a target size, get
+    something smaller. Uses ffmpeg with a computed video bitrate so the
+    output lands under the target, with an optional resolution cap."""
+    import subprocess
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = parent.winfo_toplevel()
+    paths: list[str] = []
+    status_var = tk.StringVar(value="Add videos, set a target size, then Compress.")
+    state = {"proc": None, "cancel": False, "busy": False}
+    out_var = tk.StringVar(value="")
+    target_var = tk.StringVar(value="")
+    res_var = tk.StringVar(value="Keep resolution")
+    quality_var = tk.StringVar(value="Medium")
+
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(1, weight=1)
+    frm.rowconfigure(0, weight=1)
+
+    # --- file list ---
+    ttk.Label(frm, text="Videos").grid(row=0, column=0, sticky="nw", pady=(0, 4))
+    list_frame = ttk.Frame(frm)
+    list_frame.grid(row=0, column=1, sticky="nsew", pady=(0, 4), padx=(0, 8))
+    list_frame.columnconfigure(0, weight=1)
+    list_frame.rowconfigure(0, weight=1)
+    make_block_resizable(list_frame)
+    listbox = tk.Listbox(
+        list_frame, height=6, bg=T("entry"), fg=T("fg"),
+        selectbackground=T("accent"), selectforeground="white",
+        font=("Consolas", 10), relief="flat", highlightthickness=1,
+        highlightbackground=T("hilite"), activestyle="none",
+    )
+    sb = ttk.Scrollbar(list_frame, orient="vertical", command=listbox.yview)
+    listbox.configure(yscrollcommand=sb.set)
+    listbox.grid(row=0, column=0, sticky="nsew")
+    sb.grid(row=0, column=1, sticky="ns")
+
+    def refresh() -> None:
+        listbox.delete(0, "end")
+        for p in paths:
+            src = Path(p)
+            line = f"{src.name}  ({_fmt(src.stat().st_size) if src.is_file() else 'folder'})"
+            listbox.insert("end", line)
+
+    def add_files() -> None:
+        files = filedialog.askopenfilenames(parent=root, title="Select videos",
+                                            filetypes=[("Video files", "*.mp4 *.mkv *.avi *.mov *.wmv *.flv *.webm *.m4v *.ts"), ("All files", "*.*")])
+        for f in files or []:
+            if f not in paths:
+                paths.append(f)
+        refresh()
+
+    def add_folder() -> None:
+        folder = filedialog.askdirectory(parent=root, title="Select folder")
+        if not folder:
+            return
+        found = [str(p) for p in sorted(Path(folder).rglob("*")) if p.is_file() and p.suffix.lower() in VIDEO_EXTS]
+        if not found:
+            toast("No videos found in that folder", "info")
+            return
+        for f in found:
+            if f not in paths:
+                paths.append(f)
+        refresh()
+
+    def remove_sel() -> None:
+        for i in reversed(listbox.curselection()):
+            del paths[i]
+        refresh()
+
+    def clear_all() -> None:
+        paths.clear()
+        refresh()
+
+    btns = ttk.Frame(frm)
+    btns.grid(row=0, column=2, sticky="ne")
+    ttk.Button(btns, text="Files", command=add_files, width=10).pack(pady=2)
+    ttk.Button(btns, text="Folder", command=add_folder, width=10).pack(pady=2)
+    ttk.Button(btns, text="Remove", command=remove_sel, width=10).pack(pady=2)
+    ttk.Button(btns, text="Clear", command=clear_all, width=10).pack(pady=2)
+
+    # --- options ---
+    opt = ttk.Frame(frm)
+    opt.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 4))
+    ttk.Label(opt, text="Target size per file (MB)").pack(side="left")
+    ttk.Entry(opt, textvariable=target_var, width=8).pack(side="left", padx=(8, 16))
+    ttk.Label(opt, text="Resolution cap").pack(side="left")
+    res_box = ttk.Combobox(opt, textvariable=res_var,
+                           values=["Keep resolution", "1080p", "720p", "480p"],
+                           width=14, state="readonly")
+    res_box.pack(side="left", padx=(8, 16))
+    ttk.Label(opt, text="Quality/speed").pack(side="left")
+    ttk.Combobox(opt, textvariable=quality_var,
+                 values=["Fast", "Medium", "Slow"], width=8, state="readonly").pack(side="left", padx=(8, 0))
+
+    out_row = ttk.Frame(frm)
+    out_row.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+    ttk.Label(out_row, text="Output folder").pack(side="left")
+    ttk.Entry(out_row, textvariable=out_var).pack(side="left", fill="x", expand=True, padx=(8, 8))
+
+    def choose_out() -> None:
+        chosen = filedialog.askdirectory(title="Output folder", parent=root)
+        if chosen:
+            out_var.set(chosen)
+
+    ttk.Button(out_row, text="Choose", command=choose_out).pack(side="left")
+
+    # --- log + progress ---
+    log_host = ttk.Frame(frm)
+    log_host.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=8)
+    log_host.rowconfigure(0, weight=1)
+    log_host.columnconfigure(0, weight=1)
+    frm.rowconfigure(3, weight=1)
+    make_block_resizable(log_host)
+    log = tk.Text(log_host, height=7, bg=T("log"), fg=T("log_fg"), insertbackground=T("fg"),
+                  font=("Consolas", 10), relief="flat", wrap="word", state="disabled")
+    log_sb = ttk.Scrollbar(log_host, orient="vertical", command=log.yview)
+    log.configure(yscrollcommand=log_sb.set)
+    log.grid(row=0, column=0, sticky="nsew")
+    log_sb.grid(row=0, column=1, sticky="ns")
+    bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    _vista_bar(bar)
+    bar.grid(row=4, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=status_var).grid(row=5, column=0, columnspan=3, sticky="w")
+
+    def write(text: str) -> None:
+        log.configure(state="normal")
+        log.insert("end", text + "\n")
+        log.see("end")
+        log.configure(state="disabled")
+
+    def stop() -> None:
+        state["cancel"] = True
+        if state["proc"]:
+            try:
+                state["proc"].terminate()
+            except Exception:  # noqa: BLE001
+                pass
+        status_var.set("Stopping after current file...")
+
+    def run() -> None:
+        if state["busy"]:
+            return
+        if not paths:
+            messagebox.showinfo("Compress", "Add some videos first.")
+            return
+        ffmpeg = find_ffmpeg()
+        if not ffmpeg:
+            messagebox.showinfo("Missing", "ffmpeg not found. Install it from the yt-dlp tab (Install tools).")
+            return
+        try:
+            target_mb = float(target_var.get().strip() or 0)
+        except ValueError:
+            target_mb = 0
+        if target_mb <= 0:
+            messagebox.showinfo("Compress", "Enter a target size in MB per file (e.g. 50).")
+            return
+        resolution = {"1080p": 1080, "720p": 720, "480p": 480}.get(res_var.get())
+        preset = {"Fast": "veryfast", "Medium": "medium", "Slow": "slow"}.get(quality_var.get(), "medium")
+        out_dir = Path(out_var.get().strip()) if out_var.get().strip() else None
+
+        jobs = [Path(p) for p in paths if Path(p).is_file()]
+        # expand folders that were added directly
+        for p in list(paths):
+            pp = Path(p)
+            if pp.is_dir():
+                jobs += [f for f in sorted(pp.rglob("*")) if f.is_file() and f.suffix.lower() in VIDEO_EXTS]
+        if not jobs:
+            messagebox.showinfo("Compress", "No video files in the selection.")
+            return
+
+        state["busy"] = True
+        state["cancel"] = False
+        set_tab_status("Compress", "busy")
+        job_start("Compress", "video compression")
+        log.configure(state="normal")
+        log.delete("1.0", "end")
+        log.configure(state="disabled")
+        bar.configure(mode="indeterminate")
+        bar.start(12)
+
+        def work() -> None:
+            total_in = total_out = 0
+            ok_n = fail_n = 0
+            for i, src in enumerate(jobs, 1):
+                if state["cancel"]:
+                    break
+                if out_dir:
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    dst = out_dir / (src.stem + " (compressed)" + src.suffix.lower())
+                else:
+                    dst = src.with_name(src.stem + " (compressed)" + src.suffix.lower())
+                n = 1
+                while dst.exists():
+                    dst = src.with_name(f"{src.stem} (compressed {n}){src.suffix.lower()}")
+                    n += 1
+                root.after(0, lambda s=src: status_var.set(f"Reading {s.name}..."))
+                dur = ffprobe_duration(src)
+                if dur <= 0:
+                    root.after(0, lambda s=src: write(f"skip {s.name}: could not read duration"))
+                    fail_n += 1
+                    continue
+                cmd = ffmpeg_target_cmd(ffmpeg, src, dst, target_mb, dur, resolution, preset)
+                if not cmd:
+                    root.after(0, lambda s=src: write(f"skip {s.name}: cannot compute bitrate"))
+                    fail_n += 1
+                    continue
+                in_size = src.stat().st_size
+                root.after(0, lambda s=src, d=dur: (
+                    write(f"[{i}/{len(jobs)}] {s.name}  {_fmt(in_size)} -> target {_fmt(target_mb * 1024 * 1024)}"),
+                    status_var.set(f"Compressing {s.name}...")))
+                try:
+                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            text=True, bufsize=1)
+                    state["proc"] = proc
+                    for line in proc.stdout or []:
+                        if state["cancel"]:
+                            proc.terminate()
+                            break
+                        pct = ffmpeg_progress_pct(line, dur)
+                        if pct is not None:
+                            overall = ((i - 1) + pct / 100) / len(jobs) * 100
+                            root.after(0, lambda o=overall, s=src, p=pct: (
+                                bar.configure(mode="determinate", value=o),
+                                status_var.set(f"{s.name}: {pct:.0f}%")))
+                    proc.wait()
+                    state["proc"] = None
+                    if state["cancel"]:
+                        dst.unlink(missing_ok=True)
+                        break
+                    if proc.returncode != 0 or not dst.exists():
+                        root.after(0, lambda s=src: write(f"FAIL {s.name}: ffmpeg error"))
+                        fail_n += 1
+                        continue
+                    out_size = dst.stat().st_size
+                    total_in += in_size
+                    total_out += out_size
+                    ok_n += 1
+                    session_note(True, in_size - out_size)
+                    root.after(0, lambda s=src, a=in_size, b=out_size: write(
+                        f"ok {s.name}: {_fmt(a)} -> {_fmt(b)} ({b / max(a, 1) * 100:.0f}%)"))
+                except Exception as exc:  # noqa: BLE001
+                    root.after(0, lambda s=src, e=exc: write(f"FAIL {s.name}: {e}"))
+                    fail_n += 1
+            # finish
+            def done() -> None:
+                try:
+                    bar.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                bar.configure(mode="determinate", value=0)
+                state["busy"] = False
+                if state["cancel"]:
+                    set_tab_status("Compress", "idle")
+                    status_var.set("Stopped")
+                elif ok_n:
+                    pct = total_out / total_in * 100 if total_in else 0
+                    set_tab_status("Compress", "ok")
+                    status_var.set(f"Done: {ok_n} file(s), {_fmt(total_in)} -> {_fmt(total_out)} ({pct:.0f}%)")
+                    toast(f"Compressed {ok_n} file(s)", "ok")
+                    session_note(True)
+                else:
+                    set_tab_status("Compress", "fail")
+                    status_var.set("Nothing was compressed")
+            root.after(0, done)
+
+        mk_thread(work).start()
+
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+    ttk.Button(buttons, text="Compress", style="Accent.TButton", command=run).pack(side="left")
+    ttk.Button(buttons, text="Stop", command=stop).pack(side="left", padx=8)
+    write("Tip: a resolution cap (720p/480p) shrinks files far more than bitrate alone. "
+          "Lower target MB = smaller file, less quality.")
 
 
 def build_links(parent) -> None:
@@ -8071,6 +8615,7 @@ def launch_app() -> None:
     book.pack(fill="both", expand=True, padx=2, pady=2)
     add_aero_header(shell, book)
     ytdlp = ttk.Frame(book)
+    compress = ttk.Frame(book)
     quick = ttk.Frame(book)
     download = ttk.Frame(book)
     upload = ttk.Frame(book)
@@ -8081,6 +8626,7 @@ def launch_app() -> None:
     archive = ttk.Frame(book)
     settings = ttk.Frame(book)
     book.add(ytdlp, text="yt-dlp")
+    book.add(compress, text="Compress")
     book.add(quick, text="Quick")
     book.add(download, text="Transfer.it")
     book.add(upload, text="Upload")
@@ -8102,6 +8648,7 @@ def launch_app() -> None:
     TAB_LABELS.clear()
     TOOL_BUILDERS = {
         "yt-dlp": build_ytdlp,
+        "Compress": build_compress,
         "Quick": build_quick,
         "Transfer.it": launch_gui,
         "Upload": build_upload,
@@ -8114,6 +8661,7 @@ def launch_app() -> None:
     }
     _initial_tabs = [
         (ytdlp, "yt-dlp", build_ytdlp),
+        (compress, "Compress", build_compress),
         (quick, "Quick", build_quick),
         (download, "Transfer.it", launch_gui),
         (upload, "Upload", build_upload),
