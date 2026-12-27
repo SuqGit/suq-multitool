@@ -38,7 +38,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.8"
+APP_VERSION = "1.5.9"
 # LITE mode (set by the suq_multitool_lite entry script): drops the tray,
 # the update machinery, and the heavy-dependency tabs (Transfer.it, Upload,
 # Mega) so the build stays small and fast on very old hardware.
@@ -7413,7 +7413,12 @@ def build_idx(parent) -> None:
             menu.tk_popup(e.x_root, e.y_root)
 
     def _proxy_urls(entries: list[dict]) -> list[str]:
-        return ["https://p.111477.xyz/bulk?u=" + urllib.parse.quote(IDX_BASE + e["url"], safe="")
+        # Build the proxy link EXACTLY like the site's own downloadViaProxy
+        # JS does: origin + the (already percent-encoded) href, with NO extra
+        # quoting. Re-quoting turned %20 into %2520 and the proxy served a
+        # page instead of the file - the "opens browser, downloads nothing"
+        # bug. hrefs from idx_parse are already URL-encoded.
+        return ["https://p.111477.xyz/bulk?u=" + IDX_BASE + e["url"]
                 for e in entries if not e["is_dir"]]
 
     def _download_selected() -> None:
@@ -7431,17 +7436,19 @@ def build_idx(parent) -> None:
         if not urls:
             return
         # Open the site's own proxy links ONE AT A TIME, staggered. The proxy
-        # is Cloudflare-protected: firing many tabs at once trips its rate
-        # limits and the downloads never start. Each tab may show a brief
-        # "Just a moment..." check first - the file download follows it.
+        # (p.111477.xyz) sits behind its OWN Cloudflare check, separate from
+        # the a.111477.xyz pages you have already passed - so the first tab
+        # may show "Verify you are human" and the download only starts after
+        # you tick it. Once cleared, the browser cookie lets the rest flow.
         import webbrowser
         n = min(len(urls), 5)
         for i, u in enumerate(urls[:n]):
-            root.after(i * 1500, lambda uu=u: webbrowser.open(uu))
-        toast(f"Opened {n} download link(s) in your browser. If a Cloudflare check "
-              f"appears, complete it - the download starts right after."
+            root.after(i * 4000, lambda uu=u: webbrowser.open(uu))
+        toast(f"Opened {n} download link(s) in your browser. If a "
+              f"'Verify you are human' check appears, tick it once - then the "
+              f"file downloads automatically (later links need no check)."
               + (f" {len(urls) - n} more selected: use Copy URLs for big batches." if len(urls) > n else ""),
-              "ok", seconds=8)
+              "ok", seconds=10)
         status_var.set(f"Opened {n} proxy link(s)" +
                        (f" (+{len(urls) - n} more - use Copy URLs for big batches)" if len(urls) > n else ""))
 
