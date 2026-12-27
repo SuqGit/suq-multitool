@@ -1,5 +1,5 @@
 {
-  "version": "1.5.7",
+  "version": "1.5.8",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "Fix: 111477 tab no longer crashes on launch (UnboundLocalError). Up/Back/Forward/Movies/Shows/Download all verified."
+  "notes": "Scoped search (Movies/Shows/All), searches are now instant via the cache fix, and Download selected opens proxy links one at a time so downloads actually start."
 }
