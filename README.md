@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.7** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+**Current version: 1.5.8** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
 [Update feed](version.json)
 
 ---
@@ -250,6 +250,20 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.8 patch notes
+
+**Scoped search: Movies / Shows / All**
+- The 111477 tab's nav row now has All | Movies | Shows buttons. Click Shows and Search looks only at shows; click Movies and it looks only at movies; All covers both. The active scope is highlighted, and results are labelled (e.g. `Search "ice pilots" in Shows: 39 match(es)`).
+
+**Fix: searches were re-downloading the whole index every time**
+- The search read its cached top-level listing under a key that browsing never wrote, so every search silently re-fetched the full 10k-row directory listing from the site. Now a search right after browsing that section costs zero network and returns instantly.
+
+**Fix: Search did nothing while the tab was busy**
+- Hitting Search during a folder load was silently dropped. It now shows a toast telling you to wait for the current load to finish.
+
+**Fix: "Download selected" opened a flood of dead browser tabs**
+- The download proxy is Cloudflare-protected, and firing up to 10 tabs at once tripped its rate limits so no download ever started. Links now open one at a time (staggered), and a toast explains that a brief "Just a moment..." check may appear before each download begins.
 
 ## 1.5.7 patch notes
 
