@@ -3,9 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.5**
-> Lite fork for weak PCs / AV-sensitive machines: [suq-multitool-lite](https://github.com/SuqGit/suq-multitool-lite) — no UPX, no tray, no auto-update, ~30% less RAM.
- · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+**Current version: 1.5.6** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
 [Update feed](version.json)
 
 ---
@@ -252,6 +250,15 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.6 patch notes
+
+**New: 111477 tab (index browser for a.111477.xyz - movies + shows)**
+- Search across the Movies and Shows sections: folder names match instantly, and episode/file names inside shows are found too (one level deep, so "pilot" finds Breaking Bad S01E01).
+- Results show exact file sizes; double-click folders to browse, Back/Forward/Up navigation, right-click menu (download / copy URL / open in browser).
+- Download button opens the site's own proxy link (p.111477.xyz) in your browser - it passes Cloudflare and serves the file. Copy URLs for batch downloads.
+- Robust fetching: retries with backoff on rate limits, HTML-entity-safe parsing, and an on-disk cache of folder listings so repeat searches are fast and gentle on the site.
+- Note: the proxy has its own limits (1 connection per file, ~2 files at a time, ~30 downloads/IP quota) - those are the site's, not the app's.
 
 ## 1.5.5 patch notes
 
