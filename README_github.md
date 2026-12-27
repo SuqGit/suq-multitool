@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.9** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+**Current version: 1.5.10** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
 [Update feed](version.json)
 
 ---
@@ -250,6 +250,12 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.10 patch notes
+
+**111477: no more 503s from the download proxy**
+- The site's download proxy has a hard quota (~2 files at a time, ~30 downloads/IP) and Cloudflare answers 429/503 the moment it's exceeded. Download selected now opens at most 3 links per click, 5s apart, and asks before opening another batch within 90 seconds.
+- The toast now explains what a 503/429 means (rate limiting - wait a few minutes, open fewer files) instead of leaving you staring at a Cloudflare error page.
 
 ## 1.5.9 patch notes
 
