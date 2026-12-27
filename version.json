@@ -1,5 +1,5 @@
 {
-  "version": "1.5.4",
+  "version": "1.5.5",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "New Rename tab: dedicated Plex file-naming tool. Scan a folder (optionally recursive), preview Plex-friendly renames (junk stripped, SxxExx fixed, (Year) added for movies), apply, or undo a batch."
+  "notes": "Rename tab is now a two-mode Plex file-naming tool: Clean up (scan/rename/preview/undo) and Show builder (sort loose episode files like Kill Tony into Show/Season XX/Show - SxxExx - Title layout with an episode list)."
 }
