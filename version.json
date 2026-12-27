@@ -1,5 +1,5 @@
 {
-  "version": "1.5.3",
+  "version": "1.5.4",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "New Compress tab (VideoProc-AI style: target size per file, ffmpeg forces the output under it, resolution cap + quality presets). New Plex rename block in the yt-dlp tab: strips junk tags, fixes SxxExx episode codes, adds (Year) for movies."
+  "notes": "New Rename tab: dedicated Plex file-naming tool. Scan a folder (optionally recursive), preview Plex-friendly renames (junk stripped, SxxExx fixed, (Year) added for movies), apply, or undo a batch."
 }
