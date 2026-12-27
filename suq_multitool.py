@@ -38,6 +38,10 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
 APP_VERSION = "1.5.5"
+# LITE mode (set by the suq_multitool_lite entry script): drops the tray,
+# the update machinery, and the heavy-dependency tabs (Transfer.it, Upload,
+# Mega) so the build stays small and fast on very old hardware.
+LITE = os.environ.get("SUQ_LITE") == "1"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -83,8 +87,11 @@ def check_update() -> dict:
 
 
 def do_update(root) -> None:
-    """Download the newer exe next to this one, verify it, swap, relaunch."""
+    """Update: zip feed -> extract to updates/<version>/ and relaunch there;
+    exe feed -> download next to this one, verify, swap, relaunch."""
+    import shutil
     import subprocess
+    import zipfile
     from tkinter import messagebox
 
     if not getattr(sys, "frozen", False):
@@ -113,11 +120,65 @@ def do_update(root) -> None:
         return
 
     cur = Path(sys.executable)
-    new = cur.with_name(cur.name + ".new")
-    old = cur.with_name(cur.name + ".old")
+    url = UPDATE.get("url") or ""
+    is_zip = url.lower().endswith(".zip")
 
     def note(msg: str) -> None:
         UPDATE_LOG["step"] = msg
+
+    if is_zip:
+        # ZIP update (folder build): extract into updates/<version>/ next to
+        # this exe and launch from there. We never replace a running exe -
+        # self-replacement looks like trojan behaviour to AV heuristics and
+        # can get the download quarantined mid-flight.
+        target_dir = cur.parent / "updates" / f"{UPDATE['version']}"
+        zip_path = cur.parent / f"suq_multitool_{UPDATE['version']}.zip"
+
+        def work_zip() -> None:
+            try:
+                note(f"Downloading {UPDATE['version']}...")
+                root.after(0, lambda: toast(f"Downloading {UPDATE['version']}...", "info"))
+                _dl(url, zip_path, lambda m: None)
+                note("Verifying download...")
+                if zip_path.stat().st_size < 1_000_000:
+                    raise OSError("downloaded zip looks too small")
+                with zipfile.ZipFile(zip_path) as zf:
+                    names = zf.namelist()
+                    if not any(n.lower().endswith("suq_multitool_lite.exe") or
+                               n.lower().endswith("suq_multitool.exe") for n in names):
+                        raise OSError("zip does not contain the app exe")
+                    note("Extracting...")
+                    if target_dir.exists():
+                        shutil.rmtree(target_dir, ignore_errors=True)
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                    zf.extractall(target_dir)
+                # find the exe wherever the zip put it (root or one folder down)
+                exe = next((target_dir / n for n in
+                            ("suq_multitool_lite.exe", "suq_multitool.exe")
+                            if (target_dir / n).exists()), None)
+                if exe is None:
+                    found = [p for p in target_dir.rglob("*.exe")
+                             if p.name.lower() in ("suq_multitool.exe", "suq_multitool_lite.exe")]
+                    if not found:
+                        raise OSError("exe not found inside the extracted folder")
+                    exe = found[0]
+                note("Relaunching...")
+                subprocess.Popen([str(exe)])
+                root.after(0, root.destroy)
+            except Exception as exc:  # noqa: BLE001
+                note(f"FAILED: {exc}")
+                try:
+                    zip_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                root.after(0, lambda: toast(f"Update failed: {exc}", "fail", seconds=12))
+                root.after(0, lambda: messagebox.showerror("Update failed", str(exc)))
+
+        threading.Thread(target=work_zip, daemon=True).start()
+        return
+
+    new = cur.with_name(cur.name + ".new")
+    old = cur.with_name(cur.name + ".old")
 
     def work() -> None:
         try:
@@ -765,6 +826,18 @@ def set_app_icon(root) -> None:
     import tkinter as tk
     try:
         if getattr(sys, "frozen", False):
+            if LITE:
+                # lite build bundles a plain PNG: Tk reads it natively, no PIL
+                try:
+                    base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+                    png = base / "app.png"
+                    if png.exists():
+                        img = tk.PhotoImage(file=str(png))
+                        root.iconphoto(True, img)
+                        root._suq_icon_img = img
+                        return
+                except Exception:
+                    pass
             # tk.PhotoImage cannot decode .ico (Tk reads GIF/PPM/PNG only), so
             # decode the bundled ICO through PIL and hand Tk real PNG bytes.
             # iconphoto then sets BOTH the title bar and the taskbar button on
@@ -875,6 +948,8 @@ def make_tray_image():
 def ensure_tray(root) -> None:
     """Create the tray icon once. Menu actions are queued and applied on the
     Tk thread by a poller (pystray callbacks run on their own thread)."""
+    if LITE:
+        return  # no pystray in the lite build
     if TRAY["icon"] is not None:
         return
     try:
@@ -8825,6 +8900,9 @@ def build_settings(parent) -> None:
     upd_btn.grid(row=19, column=0, sticky="w", pady=(6, 0))
 
     def on_update_now() -> None:
+        if LITE:
+            toast("Updates are disabled in the lite build", "info")
+            return
         if not UPDATE.get("checked") or not UPDATE.get("ok"):
             upd_status.set("Checking for updates...")
 
@@ -8859,6 +8937,9 @@ def build_settings(parent) -> None:
 
     def on_click_update() -> None:
         # the button must always react visibly, even mid-check
+        if LITE:
+            toast("Updates are disabled in the lite build", "info")
+            return
         if UPDATE.get("available"):
             upd_btn.configure(state="disabled")
             upd_status.set("Updating: starting...")
@@ -8976,6 +9057,17 @@ def launch_app() -> None:
     TAB_BOOK = book
     TAB_INDEX.clear()
     TAB_LABELS.clear()
+    def build_lite_stub(parent, what: str) -> None:
+        """Placeholder for tabs excluded from the lite build."""
+        import tkinter as tk
+        frm = ttk.Frame(parent, padding=24)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text=f"{what} is not included in the lite build.",
+                  font=("Segoe UI", 12, "bold")).pack(anchor="w", pady=(8, 4))
+        ttk.Label(frm, text="The lite build drops it to stay small and fast on old PCs.\n"
+                            "Use the full suq_multitool.exe for this feature.",
+                  foreground=T("disabled"), font=("Segoe UI", 10)).pack(anchor="w")
+
     TOOL_BUILDERS = {
         "yt-dlp": build_ytdlp,
         "Rename": build_rename,
@@ -8990,15 +9082,18 @@ def launch_app() -> None:
         "Archive.org": build_archive,
         "Settings": build_settings,
     }
+    if LITE:  # heavy tabs become stubs in the lite build
+        for _name, _what in (("Transfer.it", "Transfer.it download"), ("Upload", "Upload"), ("Mega", "Mega download")):
+            TOOL_BUILDERS[_name] = (lambda w: (lambda fr: build_lite_stub(fr, w)))(_what)
     _initial_tabs = [
         (ytdlp, "yt-dlp", build_ytdlp),
         (rename, "Rename", build_rename),
         (compress, "Compress", build_compress),
         (quick, "Quick", build_quick),
-        (download, "Transfer.it", launch_gui),
-        (upload, "Upload", build_upload),
+        (download, "Transfer.it", TOOL_BUILDERS["Transfer.it"]),
+        (upload, "Upload", TOOL_BUILDERS["Upload"]),
         (links, "Links", build_links),
-        (mega, "Mega", build_mega),
+        (mega, "Mega", TOOL_BUILDERS["Mega"]),
         (gofile, "Gofile", build_gofile),
         (titan, "TitanCloud", build_titancloud),
         (archive, "Archive.org", build_archive),
@@ -9222,7 +9317,8 @@ def launch_app() -> None:
             root.after(0, lambda: toast(
                 f"suq_multitool {UPDATE['version']} is available - see Settings > Updates", "info"))
 
-    threading.Thread(target=_auto_check, daemon=True).start()
+    if not LITE:  # the lite build never phones home on startup
+        threading.Thread(target=_auto_check, daemon=True).start()
 
     root.resizable(True, True)  # the user can resize freely; the size is remembered
     if not restore_geometry(root):
