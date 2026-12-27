@@ -1,5 +1,5 @@
 {
-  "version": "1.5.2",
+  "version": "1.5.3",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "Upload fix: bundling multiple items no longer fails with \"could not link\" \u2014 falls back to a real copy when hardlinks/symlinks/junctions are unavailable (e.g. files on another drive). Bundle folder is now created on the same drive as your first file so hardlinks succeed more often."
+  "notes": "New Compress tab (VideoProc-AI style: target size per file, ffmpeg forces the output under it, resolution cap + quality presets). New Plex rename block in the yt-dlp tab: strips junk tags, fixes SxxExx episode codes, adds (Year) for movies."
 }
