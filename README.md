@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.6** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+**Current version: 1.5.7** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
 [Update feed](version.json)
 
 ---
@@ -250,6 +250,12 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.7 patch notes
+
+**Fix: 111477 tab crash (UnboundLocalError on launch)**
+- The tab's callbacks (_up, _browse, _show, etc.) were defined after the widgets that referenced them, so Python treated them as unbound locals and the tab crashed the moment it was built. Reordered so all callbacks exist before any widget uses them.
+- Up / Back / Forward / Movies / Shows / Download / Copy URLs all verified working against the live site.
 
 ## 1.5.6 patch notes
 
