@@ -1,5 +1,5 @@
 {
-  "version": "1.5.8",
+  "version": "1.5.9",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "Scoped search (Movies/Shows/All), searches are now instant via the cache fix, and Download selected opens proxy links one at a time so downloads actually start."
+  "notes": "111477 fix: Download selected builds the proxy link exactly like the site (the old link was double-encoded and downloaded nothing). The proxy has its own Cloudflare check - tick it once and files flow; links open 4s apart."
 }
