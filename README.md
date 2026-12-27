@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.2** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+**Current version: 1.5.3** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
 [Update feed](version.json)
 
 ---
@@ -61,7 +61,7 @@ Browse and download public MEGA links and folders.
 Browse and download Gofile folders — account token or guest access.
 
 ### TitanCloud
-Download titancloud.site zfile shares — the anti-bot proof-of-work gate is solved automatically.
+Work in progress — pack support is being built and tested.
 
 ### Archive.org
 Download from Archive.org.
@@ -189,14 +189,11 @@ Uses a guest account automatically — no login.
 
 ---
 
-### TitanCloud — zfile shares
+### TitanCloud — coming soon
 
 ![TitanCloud tab](tabs/tab_titancloud.png)
 
-1. Paste one or more `titancloud.site/zfile/` links, one per line.
-2. **Add to list** resolves each share (the proof-of-work gate is solved automatically), then **Download**.
-
----
+Placeholder for now: pack listing and downloading will live here in a future update.
 
 ---
 
@@ -253,6 +250,17 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.3 patch notes
+
+**New: Compress tab (VideoProc-AI style)**
+- Pick videos (files or whole folders), enter a target size per file in MB, and the app computes the exact video bitrate and forces the output under that target with ffmpeg.
+- Optional resolution cap (1080p/720p/480p) — the single biggest size lever — plus a Fast/Medium/Slow quality-speed choice.
+- Live per-file and overall progress, stop button, and a summary of total space saved.
+
+**New: Plex rename in the yt-dlp tab**
+- "Plex rename" block: scans the download folder and previews Plex-friendly renames before applying them.
+- Strips junk tags ([1080p], (Official Video), WEB-DL, x264, release groups, channel prefixes...), fixes episode codes to SxxExx (s1e2, 1x02 -> S01E02), turns bare years into (Year) for movie matching, removes illegal characters.
 
 ## 1.5.2 patch notes
 
