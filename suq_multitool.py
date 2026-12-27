@@ -38,7 +38,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.6"
+APP_VERSION = "1.5.7"
 # LITE mode (set by the suq_multitool_lite entry script): drops the tray,
 # the update machinery, and the heavy-dependency tabs (Transfer.it, Upload,
 # Mega) so the build stays small and fast on very old hardware.
@@ -7315,50 +7315,6 @@ def build_idx(parent) -> None:
     ent.bind("<Return>", do_search)
 
     # --- browse row ---
-    brow = ttk.Frame(frm)
-    brow.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 8))
-    ttk.Button(brow, text="Movies", command=lambda: _browse("/movies/")).pack(side="left")
-    ttk.Button(brow, text="Shows", command=lambda: _browse("/tvs/")).pack(side="left", padx=6)
-    ttk.Button(brow, text="Up", command=_up).pack(side="left", padx=(6, 0))
-    ttk.Button(brow, text="Back", command=_back).pack(side="left", padx=6)
-    ttk.Button(brow, text="Forward", command=_forward).pack(side="left", padx=6)
-    path_var = tk.StringVar(value="/")
-    ttk.Label(brow, textvariable=path_var, foreground=T("disabled"),
-              font=("Consolas", 9)).pack(side="left", padx=(12, 0))
-
-    # --- results table ---
-    tree_host = ttk.Frame(frm)
-    tree_host.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(0, 8))
-    tree_host.columnconfigure(0, weight=1)
-    tree_host.rowconfigure(0, weight=1)
-    make_block_resizable(tree_host)
-    cols = ("name", "size")
-    tree = ttk.Treeview(tree_host, columns=cols, selectmode="extended")
-    tree.heading("name", text="Name")
-    tree.heading("size", text="Size")
-    tree.column("name", anchor="w", width=520)
-    tree.column("size", anchor="e", width=110)
-    tree_sb = ttk.Scrollbar(tree_host, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=tree_sb.set)
-    tree.grid(row=0, column=0, sticky="nsew")
-    tree_sb.grid(row=0, column=1, sticky="ns")
-    tree.tag_configure("dir", foreground=T("accent"))
-    tree.bind("<Double-1>", _on_double)
-    tree.bind("<Button-3>", _on_right_click)
-
-    # context menu
-    menu = tk.Menu(root, tearoff=0)
-    menu.add_command(label="Download (open proxy)", command=_download_selected)
-    menu.add_command(label="Copy index URL", command=_copy_url)
-    menu.add_command(label="Open in browser", command=_open_browser)
-
-    # --- bottom ---
-    bottom = ttk.Frame(frm)
-    bottom.grid(row=4, column=0, columnspan=3, sticky="ew")
-    ttk.Button(bottom, text="Download selected", style="Accent.TButton", command=_download_selected).pack(side="left")
-    ttk.Button(bottom, text="Copy URLs", command=_copy_url).pack(side="left", padx=8)
-    ttk.Label(bottom, textvariable=status_var, foreground=T("disabled")).pack(side="left", padx=(12, 0))
-
     def _show(entries: list[dict], status: str) -> None:
         tree.delete(*tree.get_children())
         for e in entries:
@@ -7478,6 +7434,52 @@ def build_idx(parent) -> None:
                   "sections). Download uses the site's proxy: 1 connection per file, ~2 files "
                   "at a time, ~30 downloads/IP quota.")
     status_var.set(write_note)
+    brow = ttk.Frame(frm)
+    brow.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 8))
+    # path_var must exist BEFORE any button/lambda references it, or Python
+    # treats it as a local of build_idx and _up()/_browse() hit
+    # UnboundLocalError when they run (the 1.5.6 crash).
+    path_var = tk.StringVar(value="/")
+    ttk.Button(brow, text="Movies", command=lambda: _browse("/movies/")).pack(side="left")
+    ttk.Button(brow, text="Shows", command=lambda: _browse("/tvs/")).pack(side="left", padx=6)
+    ttk.Button(brow, text="Up", command=_up).pack(side="left", padx=(6, 0))
+    ttk.Button(brow, text="Back", command=_back).pack(side="left", padx=6)
+    ttk.Button(brow, text="Forward", command=_forward).pack(side="left", padx=6)
+    ttk.Label(brow, textvariable=path_var, foreground=T("disabled"),
+              font=("Consolas", 9)).pack(side="left", padx=(12, 0))
+
+    # --- results table ---
+    tree_host = ttk.Frame(frm)
+    tree_host.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(0, 8))
+    tree_host.columnconfigure(0, weight=1)
+    tree_host.rowconfigure(0, weight=1)
+    make_block_resizable(tree_host)
+    cols = ("name", "size")
+    tree = ttk.Treeview(tree_host, columns=cols, selectmode="extended")
+    tree.heading("name", text="Name")
+    tree.heading("size", text="Size")
+    tree.column("name", anchor="w", width=520)
+    tree.column("size", anchor="e", width=110)
+    tree_sb = ttk.Scrollbar(tree_host, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=tree_sb.set)
+    tree.grid(row=0, column=0, sticky="nsew")
+    tree_sb.grid(row=0, column=1, sticky="ns")
+    tree.tag_configure("dir", foreground=T("accent"))
+    tree.bind("<Double-1>", _on_double)
+    tree.bind("<Button-3>", _on_right_click)
+
+    # context menu
+    menu = tk.Menu(root, tearoff=0)
+    menu.add_command(label="Download (open proxy)", command=_download_selected)
+    menu.add_command(label="Copy index URL", command=_copy_url)
+    menu.add_command(label="Open in browser", command=_open_browser)
+
+    # --- bottom ---
+    bottom = ttk.Frame(frm)
+    bottom.grid(row=4, column=0, columnspan=3, sticky="ew")
+    ttk.Button(bottom, text="Download selected", style="Accent.TButton", command=_download_selected).pack(side="left")
+    ttk.Button(bottom, text="Copy URLs", command=_copy_url).pack(side="left", padx=8)
+    ttk.Label(bottom, textvariable=status_var, foreground=T("disabled")).pack(side="left", padx=(12, 0))
 
 
 def build_compress(parent) -> None:
