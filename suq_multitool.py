@@ -38,7 +38,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.7"
+APP_VERSION = "1.5.8"
 # LITE mode (set by the suq_multitool_lite entry script): drops the tray,
 # the update machinery, and the heavy-dependency tabs (Transfer.it, Upload,
 # Mega) so the build stays small and fast on very old hardware.
@@ -5869,8 +5869,9 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
     for sec, label in sections:
         if cancel and cancel():
             break
-        # phase 1: top-level listing (cached)
-        top = cache.get(sec, {}).get("__top__")
+        # phase 1: top-level listing (cached under "/<sec>/" by _browse,
+        # so a search right after browsing costs zero network)
+        top = cache.get(sec, {}).get(f"/{sec}/") or cache.get(sec, {}).get("__top__")
         if not top:
             if progress:
                 progress(f"Listing {label}...", 0, 1)
@@ -5878,6 +5879,7 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
                 top = idx_browse(f"/{sec}/")
             except OSError:
                 continue
+            cache.setdefault(sec, {})[f"/{sec}/"] = top
         dirs = [e for e in top if e["is_dir"]]
         # top-level file matches (flat files, e.g. /movies/x.mkv)
         for e in top:
@@ -7264,7 +7266,9 @@ def build_idx(parent) -> None:
     from tkinter import filedialog, messagebox, ttk
 
     root = parent.winfo_toplevel()
-    state = {"results": [], "busy": False, "history": [], "hist_idx": -1, "cancel": False}
+    state = {"results": [], "busy": False, "history": [], "hist_idx": -1,
+             "cancel": False, "scope": "all"}
+    scope_btns: dict = {}  # sec -> button, for the scope highlight
     cache_file = APP_DIR / ".idx111_cache.json"
     search_var = tk.StringVar()
     status_var = tk.StringVar(value="Search for a movie or show, or browse from Movies / Shows.")
@@ -7288,19 +7292,25 @@ def build_idx(parent) -> None:
             messagebox.showinfo("111477", "Type something to search for.")
             return
         if state["busy"]:
+            toast("111477 is busy loading - wait for it to finish, then search again.", "warn", seconds=4)
             return
         state["busy"] = True
         state["cancel"] = False
         status_var.set("Searching (first scan of a section takes a minute; cached after)...")
         set_tab_status("111477", "busy")
 
+        # scope: "all" scans both sections, otherwise just the chosen one
+        sections = IDX_SECTIONS if state["scope"] == "all" else tuple(
+            (s, lbl) for s, lbl in IDX_SECTIONS if s == state["scope"])
+        scope_label = {"all": "All", "movies": "Movies", "tvs": "Shows"}[state["scope"]]
+
         def work() -> None:
             try:
-                results = idx_search(q, cache_path=cache_file,
+                results = idx_search(q, sections=sections, cache_path=cache_file,
                                      progress=lambda m, d, t: root.after(0, lambda: status_var.set(m)),
                                      cancel=lambda: state["cancel"])
                 state["results"] = results
-                root.after(0, lambda: _show(results, f"Search \"{q}\": {len(results)} match(es)"))
+                root.after(0, lambda: _show(results, f"Search \"{q}\" in {scope_label}: {len(results)} match(es)"))
             except Exception as exc:  # noqa: BLE001
                 root.after(0, lambda: (status_var.set(f"Search failed: {exc}"),
                                        toast(f"111477 search failed: {exc}", "fail", seconds=8)))
@@ -7371,6 +7381,22 @@ def build_idx(parent) -> None:
             state["hist_idx"] += 1
             _browse(state["history"][state["hist_idx"]], remember=False)
 
+    def _refresh_scope() -> None:
+        # the active scope button gets the accent style so it's obvious
+        # whether Search will look in Movies, Shows, or both
+        for sec, b in scope_btns.items():
+            b.configure(style="Accent.TButton" if state["scope"] == sec else "TButton")
+
+    def _set_scope(sec: str, path) -> None:
+        """Movies/Shows buttons: set the search scope AND browse there.
+        path=None (the All button) just clears the scope."""
+        state["scope"] = sec
+        _refresh_scope()
+        if path:
+            _browse(path)
+        else:
+            status_var.set("Search scope: All (movies + shows).")
+
     def _selected() -> list[dict]:
         by_url = {e["url"]: e for e in state["results"]}
         return [by_url[i] for i in tree.selection() if i in by_url]
@@ -7404,13 +7430,20 @@ def build_idx(parent) -> None:
         urls = _proxy_urls(entries)
         if not urls:
             return
-        # open the site's own proxy links; the browser passes Cloudflare and
-        # the proxy serves the file (1 connection, ~2 at a time - by design)
+        # Open the site's own proxy links ONE AT A TIME, staggered. The proxy
+        # is Cloudflare-protected: firing many tabs at once trips its rate
+        # limits and the downloads never start. Each tab may show a brief
+        # "Just a moment..." check first - the file download follows it.
         import webbrowser
-        for u in urls[:10]:
-            webbrowser.open(u)
-        status_var.set(f"Opened {min(len(urls), 10)} proxy link(s)" +
-                       (f" (+{len(urls) - 10} more - use Copy URLs for big batches)" if len(urls) > 10 else ""))
+        n = min(len(urls), 5)
+        for i, u in enumerate(urls[:n]):
+            root.after(i * 1500, lambda uu=u: webbrowser.open(uu))
+        toast(f"Opened {n} download link(s) in your browser. If a Cloudflare check "
+              f"appears, complete it - the download starts right after."
+              + (f" {len(urls) - n} more selected: use Copy URLs for big batches." if len(urls) > n else ""),
+              "ok", seconds=8)
+        status_var.set(f"Opened {n} proxy link(s)" +
+                       (f" (+{len(urls) - n} more - use Copy URLs for big batches)" if len(urls) > n else ""))
 
     def _copy_url() -> None:
         entries = _selected()
@@ -7440,8 +7473,12 @@ def build_idx(parent) -> None:
     # treats it as a local of build_idx and _up()/_browse() hit
     # UnboundLocalError when they run (the 1.5.6 crash).
     path_var = tk.StringVar(value="/")
-    ttk.Button(brow, text="Movies", command=lambda: _browse("/movies/")).pack(side="left")
-    ttk.Button(brow, text="Shows", command=lambda: _browse("/tvs/")).pack(side="left", padx=6)
+    for _lbl, _sec, _p in (("All", "all", None), ("Movies", "movies", "/movies/"),
+                           ("Shows", "tvs", "/tvs/")):
+        _b = ttk.Button(brow, text=_lbl, command=lambda s=_sec, p=_p: _set_scope(s, p))
+        _b.pack(side="left", padx=(0, 6))
+        scope_btns[_sec] = _b
+    _refresh_scope()
     ttk.Button(brow, text="Up", command=_up).pack(side="left", padx=(6, 0))
     ttk.Button(brow, text="Back", command=_back).pack(side="left", padx=6)
     ttk.Button(brow, text="Forward", command=_forward).pack(side="left", padx=6)
