@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -37,7 +38,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.5.6"
 # LITE mode (set by the suq_multitool_lite entry script): drops the tray,
 # the update machinery, and the heavy-dependency tabs (Transfer.it, Upload,
 # Mega) so the build stays small and fast on very old hardware.
@@ -5764,6 +5765,210 @@ def show_episode_plan(src_dir: Path, show: str, season: int, titles: list[str],
     return plan
 
 
+# --- a.111477.xyz indexer ----------------------------------------------------
+
+IDX_BASE = "https://a.111477.xyz"
+# only these two sections are indexed (movies + shows)
+IDX_SECTIONS = (("movies", "Movies"), ("tvs", "Shows"))
+
+_ROW_RE = re.compile(r'<tr[^>]*data-entry="true"[^>]*>.*?</tr>', re.S)
+_ATTR_RE = re.compile(r'data-(name|url|sort)="([^"]*)"')
+
+
+def _unescape(s: str) -> str:
+    """HTML-unescape an attribute value (names contain &#39;, &amp;, etc.)."""
+    import html as _html
+    return _html.unescape(s)
+
+
+def idx_fetch(url: str, retries: int = 3) -> str:
+    """Fetch one index page with retries. The site is Cloudflare-fronted but
+    plain GETs of directory listings work; we still send a browser UA and
+    back off on 429/5xx."""
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": UA,
+                "Accept": "text/html,application/xhtml+xml",
+                "Accept-Language": "en-US,en;q=0.9",
+            })
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code in (429, 500, 502, 503):
+                time.sleep(2 + attempt * 3)
+                continue
+            raise
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            time.sleep(1 + attempt * 2)
+    raise OSError(f"index fetch failed after {retries} tries: {last_exc}")
+
+
+def idx_parse(html: str) -> list[dict]:
+    """Parse a directory-listing page into entries:
+    {name, url, is_dir, size} where size is bytes or None for folders."""
+    entries: list[dict] = []
+    for row in _ROW_RE.findall(html):
+        attrs = dict(_ATTR_RE.findall(row))
+        name = _unescape(attrs.get("name", "").strip())
+        href = _unescape(attrs.get("url", "").strip())
+        if not name or not href:
+            continue
+        is_dir = "Directory" in row or href.endswith("/")
+        size = None
+        try:
+            s = int(attrs.get("sort", "-1"))
+            if s >= 0:
+                size = s
+        except ValueError:
+            pass
+        entries.append({"name": name, "url": href, "is_dir": is_dir, "size": size})
+    return entries
+
+
+def idx_browse(path: str = "") -> list[dict]:
+    """List one directory (path like '/tvs/' or '/tvs/Breaking Bad/')."""
+    if not path.startswith("/"):
+        path = "/" + path
+    html = idx_fetch(IDX_BASE + urllib.parse.quote(path, safe="/%"))
+    return idx_parse(html)
+
+
+def idx_search(query: str, sections: tuple = IDX_SECTIONS,
+               max_dirs: int = 250, progress=None, cache_path: Path | None = None,
+               cancel=None) -> list[dict]:
+    """Search movies + shows. Two phases:
+
+    1. Folder phase: scan the section's top-level listing (one request) and
+       match folder names against the query. Fast.
+    2. File phase: descend ONLY into matched folders (plus cached folder
+       listings) and match file names inside them.
+
+    Folder listings are cached on disk (cache_path/<sec>.json) so repeat
+    searches skip phase 1 entirely. ``progress(msg, done, total)`` and
+    ``cancel()`` are optional.
+    """
+    q = query.strip().lower()
+    if not q:
+        return []
+    found: list[dict] = []
+    seen: set[str] = set()
+
+    # ---- load folder cache ----
+    cache: dict[str, dict[str, list[dict]]] = {}
+    if cache_path and cache_path.exists():
+        try:
+            import json as _json
+            cache = _json.loads(cache_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            cache = {}
+
+    for sec, label in sections:
+        if cancel and cancel():
+            break
+        # phase 1: top-level listing (cached)
+        top = cache.get(sec, {}).get("__top__")
+        if not top:
+            if progress:
+                progress(f"Listing {label}...", 0, 1)
+            try:
+                top = idx_browse(f"/{sec}/")
+            except OSError:
+                continue
+        dirs = [e for e in top if e["is_dir"]]
+        # top-level file matches (flat files, e.g. /movies/x.mkv)
+        for e in top:
+            if not e["is_dir"] and q in e["name"].lower() and e["url"] not in seen:
+                seen.add(e["url"])
+                found.append(e)
+        # matched folders = names contain the query
+        matched = [d for d in dirs if q in d["name"].lower()]
+        matched_urls = {d["url"] for d in matched}
+        # phase 2: fetch (or use cache for) each matched folder
+        for i, d in enumerate(matched, 1):
+            if cancel and cancel():
+                break
+            if progress:
+                progress(f"{label}: {d['name']} ({i}/{len(matched)})", i, len(matched))
+            sub = cache.get(sec, {}).get(d["url"])
+            if not sub:
+                try:
+                    sub = idx_browse(d["url"])
+                except OSError:
+                    continue
+                time.sleep(0.2)  # be polite to the index
+            cache.setdefault(sec, {})[d["url"]] = sub
+            for e in sub:
+                if q in e["name"].lower() and e["url"] not in seen:
+                    seen.add(e["url"])
+                    e["section"] = d["name"]
+                    found.append(e)
+                # one level deeper: season folders inside a matched show
+                if e["is_dir"] and e["url"] not in matched_urls:
+                    subsub = cache.get(sec, {}).get(e["url"])
+                    if not subsub:
+                        try:
+                            subsub = idx_browse(e["url"])
+                        except OSError:
+                            continue
+                        time.sleep(0.2)
+                    cache.setdefault(sec, {})[e["url"]] = subsub
+                    for e2 in subsub:
+                        if q in e2["name"].lower() and e2["url"] not in seen:
+                            seen.add(e2["url"])
+                            e2["section"] = f"{d['name']}/{e['name']}"
+                            found.append(e2)
+        # phase 2b: cached-only pass over ALL other folders (no network):
+        # lets episode-name queries find things in folders the user already
+        # browsed, even when the folder name itself doesn't match
+        for d in dirs:
+            if d["url"] in matched_urls:
+                continue
+            for e in cache.get(sec, {}).get(d["url"], []):
+                if q in e["name"].lower() and e["url"] not in seen:
+                    seen.add(e["url"])
+                    e["section"] = d["name"]
+                    found.append(e)
+                if e["is_dir"]:
+                    for e2 in cache.get(sec, {}).get(e["url"], []):
+                        if q in e2["name"].lower() and e2["url"] not in seen:
+                            seen.add(e2["url"])
+                            e2["section"] = f"{d['name']}/{e['name']}"
+                            found.append(e2)
+
+    # ---- save cache (only what we fetched fresh, merged with old) ----
+    if cache_path:
+        try:
+            import json as _json
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(_json.dumps(cache), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+    if progress:
+        progress("Search done", 1, 1)
+    return found
+
+
+def idx_cache_folder(sec: str, path: str, entries: list[dict],
+                     cache_path: Path | None) -> None:
+    """Store one folder listing in the on-disk cache (used after browsing)."""
+    if not cache_path:
+        return
+    try:
+        import json as _json
+        cache = {}
+        if cache_path.exists():
+            cache = _json.loads(cache_path.read_text(encoding="utf-8"))
+        cache.setdefault(sec, {})[path] = entries
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(_json.dumps(cache), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # --- ffmpeg target-size compression ----------------------------------------
 
 
@@ -7051,6 +7256,229 @@ def build_rename(parent) -> None:
 
     _clean_ui()
     _show_ui()
+
+def build_idx(parent) -> None:
+    """Index browser for a.111477.xyz (movies + shows): search, browse,
+    sizes, and a download button that opens the site's own proxy link."""
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = parent.winfo_toplevel()
+    state = {"results": [], "busy": False, "history": [], "hist_idx": -1, "cancel": False}
+    cache_file = APP_DIR / ".idx111_cache.json"
+    search_var = tk.StringVar()
+    status_var = tk.StringVar(value="Search for a movie or show, or browse from Movies / Shows.")
+
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(0, weight=1)
+    frm.rowconfigure(3, weight=1)
+
+    # --- search bar ---
+    bar = ttk.Frame(frm)
+    bar.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 8))
+    bar.columnconfigure(1, weight=1)
+    ttk.Label(bar, text="Search").pack(side="left")
+    ent = ttk.Entry(bar, textvariable=search_var)
+    ent.pack(side="left", fill="x", expand=True, padx=(8, 8))
+
+    def do_search(*_a) -> None:
+        q = search_var.get().strip()
+        if not q:
+            messagebox.showinfo("111477", "Type something to search for.")
+            return
+        if state["busy"]:
+            return
+        state["busy"] = True
+        state["cancel"] = False
+        status_var.set("Searching (first scan of a section takes a minute; cached after)...")
+        set_tab_status("111477", "busy")
+
+        def work() -> None:
+            try:
+                results = idx_search(q, cache_path=cache_file,
+                                     progress=lambda m, d, t: root.after(0, lambda: status_var.set(m)),
+                                     cancel=lambda: state["cancel"])
+                state["results"] = results
+                root.after(0, lambda: _show(results, f"Search \"{q}\": {len(results)} match(es)"))
+            except Exception as exc:  # noqa: BLE001
+                root.after(0, lambda: (status_var.set(f"Search failed: {exc}"),
+                                       toast(f"111477 search failed: {exc}", "fail", seconds=8)))
+            finally:
+                state["busy"] = False
+                root.after(0, lambda: set_tab_status("111477", "ok"))
+
+        mk_thread(work).start()
+
+    ttk.Button(bar, text="Search", style="Accent.TButton", command=do_search).pack(side="left")
+    ttk.Button(bar, text="Stop", command=lambda: state.__setitem__("cancel", True)).pack(side="left", padx=(6, 0))
+    ent.bind("<Return>", do_search)
+
+    # --- browse row ---
+    brow = ttk.Frame(frm)
+    brow.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 8))
+    ttk.Button(brow, text="Movies", command=lambda: _browse("/movies/")).pack(side="left")
+    ttk.Button(brow, text="Shows", command=lambda: _browse("/tvs/")).pack(side="left", padx=6)
+    ttk.Button(brow, text="Up", command=_up).pack(side="left", padx=(6, 0))
+    ttk.Button(brow, text="Back", command=_back).pack(side="left", padx=6)
+    ttk.Button(brow, text="Forward", command=_forward).pack(side="left", padx=6)
+    path_var = tk.StringVar(value="/")
+    ttk.Label(brow, textvariable=path_var, foreground=T("disabled"),
+              font=("Consolas", 9)).pack(side="left", padx=(12, 0))
+
+    # --- results table ---
+    tree_host = ttk.Frame(frm)
+    tree_host.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(0, 8))
+    tree_host.columnconfigure(0, weight=1)
+    tree_host.rowconfigure(0, weight=1)
+    make_block_resizable(tree_host)
+    cols = ("name", "size")
+    tree = ttk.Treeview(tree_host, columns=cols, selectmode="extended")
+    tree.heading("name", text="Name")
+    tree.heading("size", text="Size")
+    tree.column("name", anchor="w", width=520)
+    tree.column("size", anchor="e", width=110)
+    tree_sb = ttk.Scrollbar(tree_host, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=tree_sb.set)
+    tree.grid(row=0, column=0, sticky="nsew")
+    tree_sb.grid(row=0, column=1, sticky="ns")
+    tree.tag_configure("dir", foreground=T("accent"))
+    tree.bind("<Double-1>", _on_double)
+    tree.bind("<Button-3>", _on_right_click)
+
+    # context menu
+    menu = tk.Menu(root, tearoff=0)
+    menu.add_command(label="Download (open proxy)", command=_download_selected)
+    menu.add_command(label="Copy index URL", command=_copy_url)
+    menu.add_command(label="Open in browser", command=_open_browser)
+
+    # --- bottom ---
+    bottom = ttk.Frame(frm)
+    bottom.grid(row=4, column=0, columnspan=3, sticky="ew")
+    ttk.Button(bottom, text="Download selected", style="Accent.TButton", command=_download_selected).pack(side="left")
+    ttk.Button(bottom, text="Copy URLs", command=_copy_url).pack(side="left", padx=8)
+    ttk.Label(bottom, textvariable=status_var, foreground=T("disabled")).pack(side="left", padx=(12, 0))
+
+    def _show(entries: list[dict], status: str) -> None:
+        tree.delete(*tree.get_children())
+        for e in entries:
+            size = _fmt(e["size"]) if e["size"] is not None else "-"
+            tag = "dir" if e["is_dir"] else ""
+            tree.insert("", "end", iid=e["url"], values=(e["name"], size), tags=(tag,))
+        status_var.set(status)
+
+    def _browse(path: str, remember: bool = True) -> None:
+        if state["busy"]:
+            return
+        state["busy"] = True
+        status_var.set(f"Loading {path} ...")
+
+        def work() -> None:
+            try:
+                entries = idx_browse(path)
+                entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+                state["results"] = entries
+                # cache the listing so searches can reuse it without network
+                sec = path.strip("/").split("/")[0]
+                if sec in ("movies", "tvs"):
+                    mk_thread(lambda: idx_cache_folder(sec, path, entries, cache_file)).start()
+                if remember:
+                    if state["hist_idx"] < len(state["history"]) - 1:
+                        del state["history"][state["hist_idx"] + 1:]
+                    state["history"].append(path)
+                    state["hist_idx"] = len(state["history"]) - 1
+                root.after(0, lambda: (_show(entries, f"{path} - {len(entries)} item(s)"),
+                                       path_var.set(path)))
+            except Exception as exc:  # noqa: BLE001
+                root.after(0, lambda: (status_var.set(f"Load failed: {exc}"),
+                                       toast(f"Could not load {path}: {exc}", "fail", seconds=8)))
+            finally:
+                state["busy"] = False
+
+        mk_thread(work).start()
+
+    def _up() -> None:
+        p = path_var.get().strip()
+        if p in ("/", ""):
+            return
+        parts = [x for x in p.split("/") if x]
+        parts.pop()
+        _browse("/" + "/".join(parts) + "/" if parts else "/")
+
+    def _back() -> None:
+        if state["hist_idx"] > 0:
+            state["hist_idx"] -= 1
+            _browse(state["history"][state["hist_idx"]], remember=False)
+
+    def _forward() -> None:
+        if state["hist_idx"] < len(state["history"]) - 1:
+            state["hist_idx"] += 1
+            _browse(state["history"][state["hist_idx"]], remember=False)
+
+    def _selected() -> list[dict]:
+        by_url = {e["url"]: e for e in state["results"]}
+        return [by_url[i] for i in tree.selection() if i in by_url]
+
+    def _on_double(_e) -> None:
+        for e in _selected():
+            if e["is_dir"]:
+                _browse(e["url"])
+                return
+
+    def _on_right_click(e) -> None:
+        if tree.identify_row(e.y):
+            tree.selection_set(tree.identify_row(e.y))
+            menu.tk_popup(e.x_root, e.y_root)
+
+    def _proxy_urls(entries: list[dict]) -> list[str]:
+        return ["https://p.111477.xyz/bulk?u=" + urllib.parse.quote(IDX_BASE + e["url"], safe="")
+                for e in entries if not e["is_dir"]]
+
+    def _download_selected() -> None:
+        entries = _selected()
+        if not entries:
+            status_var.set("Select something first.")
+            return
+        dirs = [e for e in entries if e["is_dir"]]
+        if dirs:
+            messagebox.showinfo("111477",
+                                "Folders can't be downloaded directly - open one and "
+                                "select the files inside.")
+            return
+        urls = _proxy_urls(entries)
+        if not urls:
+            return
+        # open the site's own proxy links; the browser passes Cloudflare and
+        # the proxy serves the file (1 connection, ~2 at a time - by design)
+        import webbrowser
+        for u in urls[:10]:
+            webbrowser.open(u)
+        status_var.set(f"Opened {min(len(urls), 10)} proxy link(s)" +
+                       (f" (+{len(urls) - 10} more - use Copy URLs for big batches)" if len(urls) > 10 else ""))
+
+    def _copy_url() -> None:
+        entries = _selected()
+        if not entries:
+            return
+        urls = _proxy_urls(entries)
+        if not urls:
+            urls = [IDX_BASE + e["url"] for e in entries]
+        root.clipboard_clear()
+        root.clipboard_append("\n".join(urls))
+        toast(f"Copied {len(urls)} link(s)", "ok")
+
+    def _open_browser() -> None:
+        entries = _selected()
+        if not entries:
+            return
+        import webbrowser
+        webbrowser.open(IDX_BASE + entries[0]["url"])
+
+    write_note = ("Search scans the Movies + Shows listings (first run is slow - it walks the "
+                  "sections). Download uses the site's proxy: 1 connection per file, ~2 files "
+                  "at a time, ~30 downloads/IP quota.")
+    status_var.set(write_note)
+
 
 def build_compress(parent) -> None:
     """VideoProc-AI-style compressor: pick files, give a target size, get
@@ -9025,6 +9453,7 @@ def launch_app() -> None:
     add_aero_header(shell, book)
     ytdlp = ttk.Frame(book)
     rename = ttk.Frame(book)
+    idx111 = ttk.Frame(book)
     compress = ttk.Frame(book)
     quick = ttk.Frame(book)
     download = ttk.Frame(book)
@@ -9037,6 +9466,7 @@ def launch_app() -> None:
     settings = ttk.Frame(book)
     book.add(ytdlp, text="yt-dlp")
     book.add(rename, text="Rename")
+    book.add(idx111, text="111477")
     book.add(compress, text="Compress")
     book.add(quick, text="Quick")
     book.add(download, text="Transfer.it")
@@ -9071,6 +9501,7 @@ def launch_app() -> None:
     TOOL_BUILDERS = {
         "yt-dlp": build_ytdlp,
         "Rename": build_rename,
+        "111477": build_idx,
         "Compress": build_compress,
         "Quick": build_quick,
         "Transfer.it": launch_gui,
@@ -9088,6 +9519,7 @@ def launch_app() -> None:
     _initial_tabs = [
         (ytdlp, "yt-dlp", build_ytdlp),
         (rename, "Rename", build_rename),
+        (idx111, "111477", build_idx),
         (compress, "Compress", build_compress),
         (quick, "Quick", build_quick),
         (download, "Transfer.it", TOOL_BUILDERS["Transfer.it"]),
