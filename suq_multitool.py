@@ -38,7 +38,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.9"
+APP_VERSION = "1.5.10"
 # LITE mode (set by the suq_multitool_lite entry script): drops the tray,
 # the update machinery, and the heavy-dependency tabs (Transfer.it, Upload,
 # Mega) so the build stays small and fast on very old hardware.
@@ -7435,20 +7435,33 @@ def build_idx(parent) -> None:
         urls = _proxy_urls(entries)
         if not urls:
             return
-        # Open the site's own proxy links ONE AT A TIME, staggered. The proxy
-        # (p.111477.xyz) sits behind its OWN Cloudflare check, separate from
-        # the a.111477.xyz pages you have already passed - so the first tab
-        # may show "Verify you are human" and the download only starts after
-        # you tick it. Once cleared, the browser cookie lets the rest flow.
+        # The download proxy (p.111477.xyz) has a hard quota: ~2 files at a
+        # time, ~30 downloads per IP, and Cloudflare starts answering 429/503
+        # the moment it's exceeded. So: never open more than 3 tabs per click,
+        # stagger them 5s apart, and enforce a cooldown between batches.
+        now = time.time()
+        last = state.get("last_open", 0.0)
+        if now - last < 90:
+            wait = int(90 - (now - last))
+            if not messagebox.askyesno(
+                    "111477 - rate limit",
+                    f"A download was opened {int(now - last)}s ago. The site allows "
+                    f"~2 files at a time and starts blocking (503) when pushed.\n\n"
+                    f"Wait {wait}s and try again? Click No to open anyway."):
+                pass
+            else:
+                state["last_open"] = now
+                return
+        state["last_open"] = now
         import webbrowser
-        n = min(len(urls), 5)
+        n = min(len(urls), 3)
         for i, u in enumerate(urls[:n]):
-            root.after(i * 4000, lambda uu=u: webbrowser.open(uu))
-        toast(f"Opened {n} download link(s) in your browser. If a "
-              f"'Verify you are human' check appears, tick it once - then the "
-              f"file downloads automatically (later links need no check)."
-              + (f" {len(urls) - n} more selected: use Copy URLs for big batches." if len(urls) > n else ""),
-              "ok", seconds=10)
+            root.after(i * 5000, lambda uu=u: webbrowser.open(uu))
+        toast(f"Opened {n} download link(s) in your browser. If a 'Verify you are "
+              f"human' check appears, tick it once. If you see a 503/429 error, "
+              f"the site is rate-limiting - wait a few minutes and open fewer files."
+              + (f" {len(urls) - n} more selected: use Copy URLs and wait between them." if len(urls) > n else ""),
+              "ok", seconds=12)
         status_var.set(f"Opened {n} proxy link(s)" +
                        (f" (+{len(urls) - n} more - use Copy URLs for big batches)" if len(urls) > n else ""))
 
