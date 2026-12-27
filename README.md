@@ -3,7 +3,9 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.5** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+**Current version: 1.5.5**
+> Lite fork for weak PCs / AV-sensitive machines: [suq-multitool-lite](https://github.com/SuqGit/suq-multitool-lite) — no UPX, no tray, no auto-update, ~30% less RAM.
+ · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
 [Update feed](version.json)
 
 ---
