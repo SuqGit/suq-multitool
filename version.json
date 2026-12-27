@@ -1,5 +1,5 @@
 {
-  "version": "1.5.9",
+  "version": "1.5.10",
   "url": "https://github.com/SuqGit/suq-multitool/releases/latest/download/suq_multitool.exe",
-  "notes": "111477 fix: Download selected builds the proxy link exactly like the site (the old link was double-encoded and downloaded nothing). The proxy has its own Cloudflare check - tick it once and files flow; links open 4s apart."
+  "notes": "111477 fix: download proxy rate-limit guards - max 3 links per click, 5s apart, 90s cooldown between batches, and a toast explaining what a 503/429 means."
 }
