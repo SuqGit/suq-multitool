@@ -253,6 +253,19 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 
 ## 1.5.7 patch notes
 
+**The 111477 tab — a full movie & show library browser, built in**
+
+Think of it as a private Netflix-style index for a.111477.xyz, right inside the toolbox:
+
+- 🎬 **22,532 movies and 9,965 shows** — the entire catalog, indexed locally. Hit "Movies" or "Shows" and browse the whole library like a file explorer.
+- 🔍 **Search that actually finds things** — not just folder names. Type "pilot" and it digs *inside* every show to find `Breaking Bad S01E01 - Pilot` across all its encodes (Remux, x264, WEBDL...). The first scan walks the full catalog (a couple of minutes, with live progress), then everything is cached — after that, searches are instant.
+- 📦 **Real file sizes on every row** — see exactly whether that encode is a 8 GB remux or a 700 MB rip before you click anything.
+- ⬇️ **One-click download** — the Download button opens the site's own proxy link in your browser (passes Cloudflare, serves the file). Right-click any row for Download / Copy URL / Open in browser, or select a batch and hit "Copy URLs" for your download manager.
+- 🧭 **Proper navigation** — double-click into folders, Up / Back / Forward history, live path display. Feels like Windows Explorer, but for a site that normally gives you nothing but raw directory listings.
+- 🛡️ **Built to be polite** — retries with backoff when the site rate-limits, an on-disk cache so repeat searches barely touch the network, and a Stop button if you change your mind mid-scan.
+
+No scraping scripts, no browser tabs, no manual URL hunting — open the app, type what you want to watch, and it's three clicks to the download.
+
 **Fix: 111477 tab crash (UnboundLocalError on launch)**
 - The tab's callbacks (_up, _browse, _show, etc.) were defined after the widgets that referenced them, so Python treated them as unbound locals and the tab crashed the moment it was built. Reordered so all callbacks exist before any widget uses them.
 - Up / Back / Forward / Movies / Shows / Download / Copy URLs all verified working against the live site.
