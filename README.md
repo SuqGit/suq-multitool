@@ -257,6 +257,7 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 - *Clean up mode:* pick a folder (optionally including subfolders), scan, preview the Plex-friendly renames, apply — junk tags stripped, episode codes normalised to SxxExx, bare years become (Year) for movie matching, illegal characters removed. Undo last supported.
 - *Show builder mode:* for shows like Kill Tony — drop all episode files in one folder, set show name / season / first episode number, paste the episode list (one title per line), and Build library moves + renames everything into `Show/Season XX/Show - SxxExx - Title.ext`, the layout Plex expects. Undo last restores every file and cleans up created folders.
 - Both modes preview before doing anything, and your settings (folder, show name, season) are remembered.
+- **AV false-positive fix:** the exe was rebuilt without UPX packing. The original packed build triggered Wacatac/ATRAPS generic detections and could be blocked or quarantined by Windows Defender on launch. If you downloaded 1.5.5 earlier, replace the exe with the one on the release page.
 
 ## 1.5.4 patch notes
 
