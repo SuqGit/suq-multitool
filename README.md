@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.3** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
+**Current version: 1.5.4** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
 [Update feed](version.json)
 
 ---
@@ -250,6 +250,14 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.4 patch notes
+
+**New: Rename tab (dedicated Plex file-naming tool)**
+- The Plex rename block moved out of the yt-dlp tab into its own "Rename" tab, next to yt-dlp.
+- Pick a folder, optionally include subfolders (whole show libraries), scan, review the before/after preview, then apply.
+- Same Plex-optimal cleanup: junk tags stripped, episode codes normalised to SxxExx, bare years become (Year) for movie matching, illegal characters removed.
+- New: Undo last rename batch, and the last-used folder is remembered.
 
 ## 1.5.3 patch notes
 
