@@ -37,7 +37,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.4"
 FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
 UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
 UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
@@ -5599,7 +5599,7 @@ def plex_clean_name(stem: str) -> str:
     return name or stem
 
 
-def plex_plan(folder: Path) -> list[tuple[Path, Path]]:
+def plex_plan(folder: Path, recursive: bool = False) -> list[tuple[Path, Path]]:
     """Scan folder for video files and return (old, new) rename pairs.
 
     Plex conventions applied:
@@ -5607,12 +5607,15 @@ def plex_plan(folder: Path) -> list[tuple[Path, Path]]:
     - SxxExx kept and normalised so episodes group into the right season
     - a bare 4-digit year near the end becomes "(Year)" for movie matching
     - names that already match are skipped
+    With recursive=True, subfolders are scanned too (files are renamed
+    inside their own folders).
     """
     plan: list[tuple[Path, Path]] = []
     if not folder.is_dir():
         return plan
     taken: set[str] = set()
-    for p in sorted(folder.iterdir()):
+    files = sorted(folder.rglob("*")) if recursive else sorted(folder.iterdir())
+    for p in files:
         if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
             continue
         stem = p.stem
@@ -5637,14 +5640,14 @@ def plex_plan(folder: Path) -> list[tuple[Path, Path]]:
                 if before and not after:
                     clean = f"{before} ({y})"
         new_name = clean + p.suffix.lower()
-        # collision guard
+        # collision guard (per folder, so recursive scans stay safe)
         base, n = clean, 1
-        while new_name.lower() in taken or (folder / new_name).exists() and (folder / new_name) != p:
+        while new_name.lower() in taken or ((p.parent / new_name).exists() and (p.parent / new_name) != p):
             n += 1
             new_name = f"{base} ({n}){p.suffix.lower()}"
         taken.add(new_name.lower())
         if new_name != p.name:
-            plan.append((p, folder / new_name))
+            plan.append((p, p.parent / new_name))
     return plan
 
 
@@ -5930,68 +5933,6 @@ def build_ytdlp(parent) -> None:
     _vista_bar(bar)
     bar.grid(row=6, column=0, columnspan=3, sticky="ew")
     ttk.Label(frm, textvariable=status_var).grid(row=7, column=0, columnspan=3, sticky="w")
-
-    # --- Plex rename block -------------------------------------------------
-    ren_host = ttk.LabelFrame(frm, text="Plex rename", padding=(10, 6))
-    ren_host.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=(10, 0))
-    ren_host.columnconfigure(1, weight=1)
-    ren_list_host = ttk.Frame(ren_host)
-    ren_list_host.grid(row=1, column=0, columnspan=3, sticky="nsew", pady=(4, 4))
-    ren_list_host.columnconfigure(0, weight=1)
-    ren_list_host.rowconfigure(0, weight=1)
-    ren_preview = tk.Text(ren_list_host, height=5, bg=T("log"), fg=T("log_fg"),
-                          insertbackground=T("fg"), font=("Consolas", 9),
-                          relief="flat", wrap="none", state="disabled")
-    ren_sb = ttk.Scrollbar(ren_list_host, orient="vertical", command=ren_preview.yview)
-    ren_preview.configure(yscrollcommand=ren_sb.set)
-    ren_preview.grid(row=0, column=0, sticky="nsew")
-    ren_sb.grid(row=0, column=1, sticky="ns")
-    make_block_resizable(ren_list_host)
-
-    ren_state = {"plan": [], "folder": None}
-
-    def ren_scan() -> None:
-        folder = Path(path_var.get().strip() or ".")
-        if not folder.is_dir():
-            messagebox.showinfo("Plex rename", "Choose a valid download folder first.")
-            return
-        plan = plex_plan(folder)
-        ren_state["plan"] = plan
-        ren_state["folder"] = folder
-        ren_preview.configure(state="normal")
-        ren_preview.delete("1.0", "end")
-        if not plan:
-            ren_preview.insert("end", "Nothing to rename - every file is already Plex-friendly.\n")
-            status_var.set("Plex rename: nothing to do")
-        else:
-            for old, new in plan:
-                ren_preview.insert("end", f"{old.name}\n    -> {new.name}\n")
-            status_var.set(f"Plex rename: {len(plan)} file(s) ready")
-        ren_preview.configure(state="disabled")
-
-    def ren_apply() -> None:
-        plan = ren_state.get("plan") or []
-        if not plan:
-            status_var.set("Scan first - no rename plan yet.")
-            return
-        done = 0
-        for old, new in plan:
-            try:
-                if old.exists() and not new.exists():
-                    old.rename(new)
-                    done += 1
-            except OSError as exc:
-                write(f"Rename failed: {old.name}: {exc}")
-        toast(f"Renamed {done} file(s) for Plex", "ok")
-        status_var.set(f"Plex rename: {done} file(s) renamed")
-        ren_scan()
-
-    ren_btns = ttk.Frame(ren_host)
-    ren_btns.grid(row=0, column=0, columnspan=3, sticky="ew")
-    ttk.Button(ren_btns, text="Scan folder", command=ren_scan).pack(side="left")
-    ttk.Button(ren_btns, text="Apply rename", style="Accent.TButton", command=ren_apply).pack(side="left", padx=8)
-    ttk.Label(ren_btns, text="Cleans junk tags, fixes SxxExx, adds (Year) for movies",
-              foreground=T("disabled"), font=("Segoe UI", 9)).pack(side="left", padx=(8, 0))
 
     def write(text: str) -> None:
         log.insert("end", text + "\n")
@@ -6647,6 +6588,150 @@ def import_suqp(parent) -> None:
     ttk.Label(row, textvariable=status_var, foreground=T("disabled")).pack(side="left")
     ttk.Button(row, text="Import", command=do_import).pack(side="right")
     ttk.Button(row, text="Cancel", command=win.destroy).pack(side="right", padx=8)
+
+
+def build_rename(parent) -> None:
+    """Dedicated Plex file-naming tab: scan a folder (optionally recursive),
+    preview the Plex-friendly renames, apply them, and undo a batch."""
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = parent.winfo_toplevel()
+    path_file = (APP_DIR / ".rename_path.txt")
+    saved = path_file.read_text(encoding="utf-8").strip() if path_file.exists() else ""
+    path_var = tk.StringVar(value=saved)
+    recursive_var = tk.BooleanVar(value=bool(load_settings().get("rename_recursive")))
+    status_var = tk.StringVar(value="Pick a folder, scan it, review the preview, then apply.")
+    state = {"plan": [], "history": []}  # history: batches of (new, old) for undo
+
+    frm = ttk.Frame(parent, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(1, weight=1)
+    frm.rowconfigure(2, weight=1)
+
+    # --- folder row ---
+    ttk.Label(frm, text="Folder").grid(row=0, column=0, sticky="w", pady=4)
+    ttk.Entry(frm, textvariable=path_var).grid(row=0, column=1, sticky="ew", pady=4)
+
+    def choose() -> None:
+        start = path_var.get().strip() or str(Path.home())
+        chosen = filedialog.askdirectory(title="Folder to rename", parent=root,
+                                         initialdir=start if Path(start).is_dir() else str(Path.home()))
+        if chosen:
+            path_var.set(chosen)
+            path_file.write_text(chosen, encoding="utf-8")
+
+    ttk.Button(frm, text="Choose folder", command=choose).grid(row=0, column=2, padx=(8, 0), pady=4, sticky="ew")
+
+    opt = ttk.Frame(frm)
+    opt.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 8))
+    ttk.Checkbutton(opt, text="Include subfolders", variable=recursive_var,
+                    command=lambda: save_setting("rename_recursive", recursive_var.get())).pack(side="left")
+    ttk.Label(opt, text="Plex naming: junk tags stripped, SxxExx fixed, (Year) added for movies",
+              foreground=T("disabled"), font=("Segoe UI", 9)).pack(side="left", padx=(16, 0))
+
+    # --- preview ---
+    prev_host = ttk.Frame(frm)
+    prev_host.grid(row=2, column=0, columnspan=3, sticky="nsew", pady=(0, 8))
+    prev_host.columnconfigure(0, weight=1)
+    prev_host.rowconfigure(0, weight=1)
+    make_block_resizable(prev_host)
+    preview = tk.Text(prev_host, height=10, bg=T("log"), fg=T("log_fg"),
+                      insertbackground=T("fg"), font=("Consolas", 10),
+                      relief="flat", wrap="none", state="disabled")
+    p_sb = ttk.Scrollbar(prev_host, orient="vertical", command=preview.yview)
+    p_x = ttk.Scrollbar(prev_host, orient="horizontal", command=preview.xview)
+    preview.configure(yscrollcommand=p_sb.set, xscrollcommand=p_x.set)
+    preview.grid(row=0, column=0, sticky="nsew")
+    p_sb.grid(row=0, column=1, sticky="ns")
+    p_x.grid(row=1, column=0, sticky="ew")
+    preview.tag_configure("old", foreground=T("fg"))
+    preview.tag_configure("arrow", foreground=T("disabled"))
+    preview.tag_configure("new", foreground=T("accent"))
+
+    bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    _vista_bar(bar)
+    bar.grid(row=3, column=0, columnspan=3, sticky="ew")
+    ttk.Label(frm, textvariable=status_var).grid(row=4, column=0, columnspan=3, sticky="w")
+
+    def _fill_preview() -> None:
+        preview.configure(state="normal")
+        preview.delete("1.0", "end")
+        plan = state["plan"]
+        if not plan:
+            preview.insert("end", "Nothing to rename - every file is already Plex-friendly.\n")
+        else:
+            for old, new in plan:
+                rel = str(old.parent.relative_to(_scan_folder())) if old.parent != _scan_folder() else ""
+                prefix = (rel + os.sep) if rel and rel != "." else ""
+                preview.insert("end", prefix, "old")
+                preview.insert("end", old.name + "\n", "old")
+                preview.insert("end", "    ->  " + new.name + "\n", "new")
+        preview.configure(state="disabled")
+        bar.configure(value=100 if plan else 0)
+
+    def _scan_folder() -> Path:
+        return state.get("folder") or Path(".")
+
+    def scan() -> None:
+        folder = Path(path_var.get().strip() or ".")
+        if not folder.is_dir():
+            messagebox.showinfo("Rename", "Choose a valid folder first.")
+            return
+        path_file.write_text(str(folder), encoding="utf-8")
+        plan = plex_plan(folder, recursive=recursive_var.get())
+        state["plan"] = plan
+        state["folder"] = folder
+        _fill_preview()
+        status_var.set(f"{len(plan)} file(s) ready to rename" if plan else "Nothing to rename - all files are already Plex-friendly")
+
+    def apply_renames() -> None:
+        plan = state["plan"]
+        if not plan:
+            status_var.set("Scan first - no rename plan yet.")
+            return
+        if not messagebox.askyesno("Apply renames", f"Rename {len(plan)} file(s) now?\nYou can undo afterwards."):
+            return
+        done = 0
+        batch: list[tuple[Path, Path]] = []
+        for old, new in plan:
+            try:
+                if old.exists() and not new.exists():
+                    old.rename(new)
+                    batch.append((new, old))  # undo = back to old name
+                    done += 1
+            except OSError as exc:
+                toast(f"Failed: {old.name} - {exc}", "fail")
+        if batch:
+            state["history"].append(batch)
+            session_note(True)
+        toast(f"Renamed {done} file(s)", "ok" if done else "info")
+        status_var.set(f"Renamed {done} file(s)" + (f" - {len(plan) - done} skipped" if done < len(plan) else ""))
+        scan()
+
+    def undo_last() -> None:
+        if not state["history"]:
+            status_var.set("Nothing to undo.")
+            return
+        batch = state["history"].pop()
+        done = 0
+        for new, old in batch:
+            try:
+                if new.exists() and not old.exists():
+                    new.rename(old)
+                    done += 1
+            except OSError:
+                pass
+        toast(f"Undid {done} rename(s)", "ok" if done else "info")
+        status_var.set(f"Undid {done} rename(s)")
+        scan()
+
+    buttons = ttk.Frame(frm)
+    buttons.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+    ttk.Button(buttons, text="Scan folder", command=scan).pack(side="left")
+    ttk.Button(buttons, text="Apply renames", style="Accent.TButton", command=apply_renames).pack(side="left", padx=8)
+    ttk.Button(buttons, text="Undo last", command=undo_last).pack(side="left", padx=(0, 8))
+    ttk.Button(buttons, text="Open folder", command=lambda: open_path(path_var.get().strip())).pack(side="right")
 
 
 def build_compress(parent) -> None:
@@ -8615,6 +8700,7 @@ def launch_app() -> None:
     book.pack(fill="both", expand=True, padx=2, pady=2)
     add_aero_header(shell, book)
     ytdlp = ttk.Frame(book)
+    rename = ttk.Frame(book)
     compress = ttk.Frame(book)
     quick = ttk.Frame(book)
     download = ttk.Frame(book)
@@ -8626,6 +8712,7 @@ def launch_app() -> None:
     archive = ttk.Frame(book)
     settings = ttk.Frame(book)
     book.add(ytdlp, text="yt-dlp")
+    book.add(rename, text="Rename")
     book.add(compress, text="Compress")
     book.add(quick, text="Quick")
     book.add(download, text="Transfer.it")
@@ -8648,6 +8735,7 @@ def launch_app() -> None:
     TAB_LABELS.clear()
     TOOL_BUILDERS = {
         "yt-dlp": build_ytdlp,
+        "Rename": build_rename,
         "Compress": build_compress,
         "Quick": build_quick,
         "Transfer.it": launch_gui,
@@ -8661,6 +8749,7 @@ def launch_app() -> None:
     }
     _initial_tabs = [
         (ytdlp, "yt-dlp", build_ytdlp),
+        (rename, "Rename", build_rename),
         (compress, "Compress", build_compress),
         (quick, "Quick", build_quick),
         (download, "Transfer.it", launch_gui),
