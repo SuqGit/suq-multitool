@@ -246,9 +246,12 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 
 ## 1.5.11 patch notes
 
-**Built-in updater removed entirely**
-- The app no longer checks for updates or downloads anything itself — zero background network traffic beyond what you explicitly start.
-- Updates are announced manually on the releases page; download the new exe and run it. The "Update feed" and "Update now" UI are gone.
+**Built-in updater removed entirely — because antivirus kept false-flagging it**
+- Windows Defender (and several other engines) detect the app as `Trojan:Win32/Wacatac.C!ml` / `.H!ml` — **false positives**. The `!ml` suffix means the detection is a machine-learning guess based on the file's shape (a packed, unsigned PyInstaller exe), not on any known malware signature. Every vendor that flagged it used a generic/ML heuristic; none found actual malware. This is a well-documented, long-standing problem with PyInstaller one-file builds.
+- The app's own auto-updater made it worse: downloading a new exe from the internet and replacing itself with it is **behaviorally identical to what a trojan does**, so behavior-based engines flinched at it and quarantined the exe. That is why the updater is gone — removing it removes the most suspicious behavior the scanners could see.
+- The app no longer checks for updates or downloads anything itself — zero background network traffic beyond what you explicitly start, and nothing on disk that resembles trojan behavior.
+- Updates are announced manually on the releases page; download the new exe and run it. The "Update feed", "Update now" UI and the `version.json` feed file are all gone.
+- If Defender still flags the exe, that's the PyInstaller false positive, not the code: add an exclusion for the folder, or build from source with Python.
 
 ## 1.5.10 patch notes
 
