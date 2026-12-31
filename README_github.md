@@ -3,8 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.10** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest) ·
-[Update feed](version.json)
+**Current version: 1.5.11** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest)
 
 ---
 
@@ -71,7 +70,6 @@ Download from Archive.org.
 - **Sleep guard** — keeps the PC awake during transfers
 - **Tray mode** — close button minimises to the system tray
 - **Session report** — on close: files, data moved, average speed, failures
-- **Updates** — version, feed status and an **Update now** button (see below)
 
 ## App-wide features
 
@@ -80,16 +78,12 @@ Download from Archive.org.
 - **Keyboard-friendly tables** — multi-select with Ctrl+click
 - All settings persist in `.settings.json` next to the exe
 
-## Auto-update
+## Updates
 
-On launch the app quietly checks `version.json` in this repo. When a newer
-version exists you get a toast and the **Update now** button on the Settings
-tab downloads it, verifies it, swaps the exe and relaunches — no browser,
-no manual copying.
-
-**Releasing:** upload a new exe as a GitHub release, then bump `"version"`
-in `version.json`. The download URL never changes — it always follows the
-latest release.
+The app never phones home. When a new version is out it's announced on the
+[releases page](https://github.com/SuqGit/suq-multitool/releases) — download
+the new exe from there and run it. The download link below always points at
+the newest release.
 
 ## Your data
 
@@ -217,7 +211,6 @@ Public items only, no account.
 - **Keep the PC awake while transfers run** — stops Windows sleeping mid-download.
 - **Close button minimises to the tray** — the app keeps running hidden; right-click the tray icon → Open/Quit.
 - **Show a session report when closing** — summary of files, data, speed, failures.
-- **Updates** — shows your version; **Update now** downloads the newest build automatically.
 
 ---
 
@@ -250,6 +243,12 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.11 patch notes
+
+**Built-in updater removed entirely**
+- The app no longer checks for updates or downloads anything itself — zero background network traffic beyond what you explicitly start.
+- Updates are announced manually on the releases page; download the new exe and run it. The "Update feed" and "Update now" UI are gone.
 
 ## 1.5.10 patch notes
 
