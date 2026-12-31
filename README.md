@@ -5,6 +5,8 @@ and YouTube downloads. One portable exe — no installer, no Python needed.
 
 **Current version: 1.5.11** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest)
 
+> Docs updated: TitanCloud tab is now fully working (was "coming soon"), plus full walkthroughs for the 111477, Compress and Quick tabs.
+
 ---
 
 ## Quick start
@@ -60,7 +62,7 @@ Browse and download public MEGA links and folders.
 Browse and download Gofile folders — account token or guest access.
 
 ### TitanCloud
-Work in progress — pack support is being built and tested.
+Download titancloud.site/zfile/ shares — the anti-bot proof-of-work gate is solved automatically
 
 ### Archive.org
 Download from Archive.org.
@@ -183,11 +185,49 @@ Uses a guest account automatically — no login.
 
 ---
 
-### TitanCloud — coming soon
+### TitanCloud — download titancloud.site links
 
 ![TitanCloud tab](tabs/tab_titancloud.png)
 
-Placeholder for now: pack listing and downloading will live here in a future update.
+1. Paste one or more `titancloud.site/zfile/` links in **Links** (one per line).
+2. Choose **Save to** folder.
+3. **Add to list** shows every file with its size, then **Download**.
+
+The site's anti-bot proof-of-work gate is solved automatically — no browser, no manual checks. Downloads run single-stream (the storage host only serves from offset 0), and files land next to the link name. Per-file speed shows in the list row while downloading.
+
+---
+
+### 111477 — browse the whole movie & show library
+
+A private, Netflix-style index of a.111477.xyz built into the toolbox — about 22,500 movies and 10,000 shows.
+
+1. Type what you want in **Search** and press Search. It matches folder names *and* reaches inside shows, so "pilot" finds every encode of an episode title, not just top-level folders.
+2. Use **All / Movies / Shows** to scope the search (the active scope is highlighted; results are labelled, e.g. `Search "ice pilots" in Shows: 39 match(es)`).
+3. Every row shows the **real file size** — see if that encode is an 80 GB remux or a 3 GB rip before clicking.
+4. Double-click into folders; **Up / Back / Forward** for history, like Windows Explorer.
+5. Select rows and hit **Download selected** (opens the site's own proxy links, staggered to respect its quota) or **Copy URLs** for your download manager.
+
+The first deep scan walks the full catalog with live progress, then everything is cached — after that, searches are instant and the site is barely touched. Stop button if you change your mind mid-scan.
+
+---
+
+### Compress — shrink videos to a target size
+
+VideoProc-style compression using ffmpeg, in two fields:
+
+1. **Files** or **Folder** to add videos to the list (Remove/Clear manage it).
+2. **Target size per file (MB)** — the app computes the exact video bitrate needed to land under that target. **Resolution cap** (720p/480p) is the single biggest size lever — capping resolution shrinks files far more than bitrate alone. **Quality/speed** preset trades encode time for quality.
+3. **Choose** an output folder and hit **Compress**. Live per-file and overall progress, Stop button, and a summary of total space saved when done.
+
+---
+
+### Quick — one box for every host
+
+For when you just want to paste links and go:
+
+1. Paste `transfer.it`, `gofile.io`, `titancloud.site` or `archive.org` links into one box — the tab works out the host per link.
+2. **Save to** + **Choose folder**. **Connections** applies to transfer.it only; gofile, titancloud and archive.org download single-stream.
+3. **Add to list** shows host / file / size, then **Download** runs them all.
 
 ---
 
