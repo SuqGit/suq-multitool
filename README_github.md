@@ -20,6 +20,8 @@ curl/PowerShell when certificate validation fails, so they work on machines
 with broken CA stores.
 
 > **SmartScreen?** The exe is unsigned — click *More info* → *Run anyway*.
+>
+> **Antivirus flagging the single-file exe?** It's the usual PyInstaller false positive (`Wacatac!ml` / `ATRAPS.Gen` — ML guesses about the packed layout, not real malware). Use the **folder build** instead: `suq_multitool_onedir.zip` on the release page. Same app, unpacked — no overlay, no quarantine, nothing for the heuristics to flag.
 
 ## Tabs
 
@@ -285,6 +287,10 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
 
 ## 1.5.11 patch notes
+
+**Folder build alongside the single exe (anti-antivirus)**
+- `suq_multitool_onedir.zip` on the release page: same 1.5.11 app as a PyInstaller *one-folder* build. The single-file exe's packed `overlay` structure is what triggers `Wacatac!ml` / `TR/ATRAPS.Gen` ML guesses — the folder build has no overlay, so there's nothing for the heuristics to flag. Extract and run `suq_multitool.exe` inside.
+- The single-file exe still works — add a Defender exclusion for it if your AV eats it.
 
 **Built-in updater removed entirely — because antivirus kept false-flagging it**
 - Windows Defender (and several other engines) detect the app as `Trojan:Win32/Wacatac.C!ml` / `.H!ml` — **false positives**. The `!ml` suffix means the detection is a machine-learning guess based on the file's shape (a packed, unsigned PyInstaller exe), not on any known malware signature. Every vendor that flagged it used a generic/ML heuristic; none found actual malware. This is a well-documented, long-standing problem with PyInstaller one-file builds.

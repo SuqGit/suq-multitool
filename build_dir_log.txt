@@ -1,0 +1,115 @@
+111 INFO: PyInstaller: 6.22.3, contrib hooks: 2026.11
+111 INFO: Python: 3.14.8
+130 INFO: Platform: Windows-11-10.0.26300-SP0
+130 INFO: Python environment: C:\Users\TG\AppData\Local\Programs\Python\Python314
+133 INFO: Module search paths (PYTHONPATH):
+['C:\\Users\\TG\\.unsloth\\studio\\sandbox\\__LOCALID_TtS5iyj\\suq_repo',
+ 'C:\\Users\\TG\\.unsloth\\studio\\unsloth_studio\\Lib\\site-packages\\studio\\backend\\core\\inference\\sandbox_site',
+ 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\python314.zip',
+ 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\DLLs',
+ 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib',
+ 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314',
+ 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages',
+ 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\win32',
+ 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\win32\\lib',
+ 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\pythonwin',
+ 'C:\\Users\\TG\\.unsloth\\studio\\sandbox\\__LOCALID_TtS5iyj\\suq_repo']
+622 INFO: Appending 'datas' from .spec
+622 INFO: checking Analysis
+622 INFO: Building Analysis because Analysis-00.toc is non existent
+622 INFO: Looking for Python shared library...
+622 INFO: Using Python shared library: C:\Users\TG\AppData\Local\Programs\Python\Python314\python314.dll
+622 INFO: Running Analysis Analysis-00.toc
+622 INFO: Target bytecode optimization level: 0
+622 INFO: Initializing module dependency graph...
+623 INFO: Initializing module graph hook caches...
+632 INFO: Analyzing modules for base_library.zip ...
+1707 INFO: Processing standard module hook 'hook-encodings.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+2039 INFO: Processing standard module hook 'hook-pickle.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+2184 INFO: Processing standard module hook 'hook-math.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+2266 INFO: Processing standard module hook 'hook-difflib.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+2277 INFO: Processing standard module hook 'hook-heapq.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+3893 INFO: Caching module dependency graph...
+3912 INFO: Analyzing C:\Users\TG\.unsloth\studio\sandbox\__LOCALID_TtS5iyj\suq_repo\suq_multitool.py
+4408 INFO: Processing standard module hook 'hook-multiprocessing.util.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+4472 INFO: Processing standard module hook 'hook-xml.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+4657 INFO: Processing standard module hook 'hook-sysconfig.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+4661 INFO: Processing standard module hook 'hook-_ctypes.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+4697 INFO: Processing pre-find-module-path hook 'hook-tkinter.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_find_module_path'
+4698 INFO: TclTkInfo: initializing cached Tcl/Tk info...
+5060 INFO: Processing standard module hook 'hook-_tkinter.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+5087 INFO: Processing standard module hook 'hook-PIL.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+5166 INFO: Processing standard module hook 'hook-PIL.Image.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+5482 INFO: Processing standard module hook 'hook-xml.etree.cElementTree.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+5642 INFO: Processing standard module hook 'hook-PIL.ImageFilter.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+5883 INFO: Processing standard module hook 'hook-pystray.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+6144 INFO: Processing pre-safe-import-module hook 'hook-six.moves.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+6207 INFO: Processing pre-safe-import-module hook 'hook-gi.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+6289 INFO: Processing standard module hook 'hook-Cryptodome.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+6714 INFO: Processing standard module hook 'hook-pycparser.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+6851 INFO: Processing standard module hook 'hook-setuptools.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+6853 INFO: SetuptoolsInfo: initializing cached setuptools info...
+7295 INFO: Processing standard module hook 'hook-platform.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+7297 INFO: Processing pre-safe-import-module hook 'hook-distutils.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7320 INFO: Processing pre-safe-import-module hook 'hook-jaraco.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7321 INFO: Setuptools: 'jaraco' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco'!
+7328 INFO: Processing pre-safe-import-module hook 'hook-more_itertools.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7330 INFO: Setuptools: 'more_itertools' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.more_itertools'!
+7423 INFO: Processing standard module hook 'hook-_osx_support.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+7427 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7792 INFO: Processing pre-safe-import-module hook 'hook-packaging.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7988 INFO: Processing standard module hook 'hook-setuptools._vendor.jaraco.text.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+7989 INFO: Processing pre-safe-import-module hook 'hook-importlib_resources.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7996 INFO: Processing pre-safe-import-module hook 'hook-backports.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7997 INFO: Setuptools: 'backports' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.backports'!
+8373 INFO: Processing pre-safe-import-module hook 'hook-tomli.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+8374 INFO: Setuptools: 'tomli' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.tomli'!
+8822 INFO: Processing pre-safe-import-module hook 'hook-wheel.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+8823 INFO: Setuptools: 'wheel' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.wheel'!
+9064 INFO: Processing standard module hook 'hook-webbrowser.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+9807 INFO: Processing standard module hook 'hook-certifi.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+9890 INFO: Processing standard module hook 'hook-anyio.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+10665 INFO: Processing standard module hook 'hook-websockets.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+11105 INFO: Processing module hooks (post-graph stage)...
+11244 WARNING: Hidden import "pycparser.lextab" not found!
+11244 WARNING: Hidden import "pycparser.yacctab" not found!
+11676 INFO: Processing standard module hook 'hook-PIL.SpiderImagePlugin.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+11754 INFO: Processing standard module hook 'hook-_tkinter.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks'
+11759 INFO: Performing binary vs. data reclassification (47 entries)
+11786 INFO: Looking for ctypes DLLs
+11886 INFO: Analyzing run-time hooks ...
+11888 INFO: Including run-time hook 'pyi_rth_inspect.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+11890 INFO: Including run-time hook 'pyi_rth_pkgutil.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+11892 INFO: Including run-time hook 'pyi_rth_setuptools.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+11893 INFO: Including run-time hook 'pyi_rth__tkinter.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+11894 INFO: Including run-time hook 'pyi_rth_multiprocessing.py' from 'C:\\Users\\TG\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+11903 INFO: Creating base_library.zip...
+11914 INFO: Looking for dynamic libraries
+12332 INFO: Extra DLL search directories (AddDllDirectory): []
+12332 INFO: Extra DLL search directories (PATH): []
+12640 INFO: Warnings written to C:\Users\TG\.unsloth\studio\sandbox\__LOCALID_TtS5iyj\suq_repo\build\suq_multitool_dir\warn-suq_multitool_dir.txt
+12678 INFO: Graph cross-reference written to C:\Users\TG\.unsloth\studio\sandbox\__LOCALID_TtS5iyj\suq_repo\build\suq_multitool_dir\xref-suq_multitool_dir.html
+12696 INFO: checking PYZ
+12696 INFO: Building PYZ because PYZ-00.toc is non existent
+12696 INFO: Building PYZ (ZlibArchive) C:\Users\TG\.unsloth\studio\sandbox\__LOCALID_TtS5iyj\suq_repo\build\suq_multitool_dir\PYZ-00.pyz
+12989 INFO: Building PYZ (ZlibArchive) C:\Users\TG\.unsloth\studio\sandbox\__LOCALID_TtS5iyj\suq_repo\build\suq_multitool_dir\PYZ-00.pyz completed successfully.
+13000 INFO: checking PKG
+13000 INFO: Building PKG because PKG-00.toc is non existent
+13000 INFO: Building PKG (CArchive) suq_multitool.pkg
+13116 INFO: Building PKG (CArchive) suq_multitool.pkg completed successfully.
+13117 INFO: Bootloader C:\Users\TG\AppData\Local\Programs\Python\Python314\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\runw.exe
+13117 INFO: checking EXE
+13117 INFO: Building EXE because EXE-00.toc is non existent
+13117 INFO: Building EXE from EXE-00.toc
+13117 INFO: Copying bootloader EXE to C:\Users\TG\.unsloth\studio\sandbox\__LOCALID_TtS5iyj\suq_repo\build\suq_multitool_dir\suq_multitool.exe
+13174 INFO: Copying icon to EXE
+13206 INFO: Copying 0 resources to EXE
+13206 INFO: Embedding manifest in EXE
+13238 INFO: Appending PKG archive to EXE
+13287 INFO: Fixing EXE headers
+13444 INFO: Building EXE from EXE-00.toc completed successfully.
+13445 INFO: checking COLLECT
+13445 INFO: Building COLLECT because COLLECT-00.toc is non existent
+13446 INFO: Building COLLECT COLLECT-00.toc
+13578 INFO: Building COLLECT COLLECT-00.toc completed successfully.
+13579 INFO: Build complete! The results are available in: C:\Users\TG\.unsloth\studio\sandbox\__LOCALID_TtS5iyj\suq_repo\dist
