@@ -38,195 +38,11 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.10"
-# LITE mode (set by the suq_multitool_lite entry script): drops the tray,
-# the update machinery, and the heavy-dependency tabs (Transfer.it, Upload,
-# Mega) so the build stays small and fast on very old hardware.
+APP_VERSION = "1.5.11"
+# LITE mode (set by the suq_multitool_lite entry script): drops the tray
+# and the heavy-dependency tabs (Transfer.it, Upload, Mega) so the build
+# stays small and fast on very old hardware.
 LITE = os.environ.get("SUQ_LITE") == "1"
-FEED_URL = "https://raw.githubusercontent.com/SuqGit/suq-multitool/main/version.json"
-UPDATE: dict = {"version": "", "url": "", "notes": "", "available": False, "checked": False, "ok": False}
-UPDATE_LOG = UPDATE  # same dict; written from the update worker thread, shown in the UI
-UPDATE_REFRESH: list = []  # callbacks (Settings status line) run when a check finishes
-
-
-def _ver_key(v: str):
-    try:
-        return tuple(int(p) for p in str(v).strip().lstrip("vV").split("."))
-    except ValueError:
-        return (0,)
-
-
-def fetch_update_feed() -> dict | None:
-    """Download version.json via _dl (which has the SSL fallback chain)."""
-    import tempfile
-    try:
-        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
-            tmp = Path(tf.name)
-        _dl(FEED_URL, tmp, lambda m: None)
-        data = json.loads(tmp.read_text(encoding="utf-8"))
-        tmp.unlink(missing_ok=True)
-        if isinstance(data, dict) and data.get("version"):
-            return data
-    except Exception:
-        pass
-    return None
-
-
-def check_update() -> dict:
-    """Fetch the feed and compare. Returns UPDATE state."""
-    data = fetch_update_feed()
-    UPDATE["checked"] = True
-    UPDATE["ok"] = data is not None
-    if data:
-        UPDATE["version"] = str(data.get("version", ""))
-        UPDATE["url"] = data.get("url", "")
-        UPDATE["notes"] = data.get("notes", "")
-        UPDATE["available"] = bool(UPDATE["url"]) and _ver_key(UPDATE["version"]) > _ver_key(APP_VERSION)
-    else:
-        UPDATE["available"] = False
-    return UPDATE
-
-
-def do_update(root) -> None:
-    """Update: zip feed -> extract to updates/<version>/ and relaunch there;
-    exe feed -> download next to this one, verify, swap, relaunch."""
-    import shutil
-    import subprocess
-    import zipfile
-    from tkinter import messagebox
-
-    if not getattr(sys, "frozen", False):
-        # running as a script: nothing to swap, just open the releases page
-        import webbrowser
-        webbrowser.open("https://github.com/SuqGit/suq-multitool/releases")
-        toast("Opened the releases page (script mode has no self-update)", "info")
-        return
-
-    if not UPDATE.get("available"):
-        messagebox.showinfo("Update", f"You are on the latest version ({APP_VERSION}).")
-        return
-    if ACTIVE_JOBS:
-        # guard: the swap kills every running transfer, so list what is active
-        running = "\n".join(f"  - {tab}: {what}" for tab, what in ACTIVE_JOBS.items())
-        if not messagebox.askyesno(
-                "Update",
-                f"Update to version {UPDATE['version']}?\n\n"
-                "These transfers are still running and will be stopped:\n\n"
-                f"{running}\n\n"
-                "They will need to be restarted after the update. "
-                "The app will close and reopen itself."):
-            return
-    elif not messagebox.askyesno(
-            "Update", f"Update to version {UPDATE['version']}?\n\nThe app will close and reopen itself."):
-        return
-
-    cur = Path(sys.executable)
-    url = UPDATE.get("url") or ""
-    is_zip = url.lower().endswith(".zip")
-
-    def note(msg: str) -> None:
-        UPDATE_LOG["step"] = msg
-
-    if is_zip:
-        # ZIP update (folder build): extract into updates/<version>/ next to
-        # this exe and launch from there. We never replace a running exe -
-        # self-replacement looks like trojan behaviour to AV heuristics and
-        # can get the download quarantined mid-flight.
-        target_dir = cur.parent / "updates" / f"{UPDATE['version']}"
-        zip_path = cur.parent / f"suq_multitool_{UPDATE['version']}.zip"
-
-        def work_zip() -> None:
-            try:
-                note(f"Downloading {UPDATE['version']}...")
-                root.after(0, lambda: toast(f"Downloading {UPDATE['version']}...", "info"))
-                _dl(url, zip_path, lambda m: None)
-                note("Verifying download...")
-                if zip_path.stat().st_size < 1_000_000:
-                    raise OSError("downloaded zip looks too small")
-                with zipfile.ZipFile(zip_path) as zf:
-                    names = zf.namelist()
-                    if not any(n.lower().endswith("suq_multitool_lite.exe") or
-                               n.lower().endswith("suq_multitool.exe") for n in names):
-                        raise OSError("zip does not contain the app exe")
-                    note("Extracting...")
-                    if target_dir.exists():
-                        shutil.rmtree(target_dir, ignore_errors=True)
-                    target_dir.mkdir(parents=True, exist_ok=True)
-                    zf.extractall(target_dir)
-                # find the exe wherever the zip put it (root or one folder down)
-                exe = next((target_dir / n for n in
-                            ("suq_multitool_lite.exe", "suq_multitool.exe")
-                            if (target_dir / n).exists()), None)
-                if exe is None:
-                    found = [p for p in target_dir.rglob("*.exe")
-                             if p.name.lower() in ("suq_multitool.exe", "suq_multitool_lite.exe")]
-                    if not found:
-                        raise OSError("exe not found inside the extracted folder")
-                    exe = found[0]
-                note("Relaunching...")
-                subprocess.Popen([str(exe)])
-                root.after(0, root.destroy)
-            except Exception as exc:  # noqa: BLE001
-                note(f"FAILED: {exc}")
-                try:
-                    zip_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                root.after(0, lambda: toast(f"Update failed: {exc}", "fail", seconds=12))
-                root.after(0, lambda: messagebox.showerror("Update failed", str(exc)))
-
-        threading.Thread(target=work_zip, daemon=True).start()
-        return
-
-    new = cur.with_name(cur.name + ".new")
-    old = cur.with_name(cur.name + ".old")
-
-    def work() -> None:
-        try:
-            note(f"Downloading {UPDATE['version']}...")
-            root.after(0, lambda: toast(f"Downloading {UPDATE['version']}...", "info"))
-            _dl(UPDATE["url"], new, lambda m: None)
-            note("Verifying download...")
-            blob = new.read_bytes()[:2]
-            if blob != b"MZ" or new.stat().st_size < 1_000_000:
-                raise OSError("downloaded file is not a valid Windows exe")
-            note("Installing...")
-            # swap: rename the running exe (allowed on Windows), move the new
-            # one into place, relaunch, then exit.
-            old.unlink(missing_ok=True)
-            cur.rename(old)
-            try:
-                os.replace(new, cur)
-            except OSError:
-                old.rename(cur)  # put ourselves back
-                raise
-            note("Relaunching...")
-            subprocess.Popen([str(cur)])
-            root.after(0, root.destroy)
-        except Exception as exc:  # noqa: BLE001
-            note(f"FAILED: {exc}")
-            try:
-                new.unlink(missing_ok=True)
-            except OSError:
-                pass
-            root.after(0, lambda: toast(f"Update failed: {exc}", "fail", seconds=12))
-            root.after(0, lambda: messagebox.showerror(
-                "Update failed", str(exc)))
-
-    threading.Thread(target=work, daemon=True).start()
-
-
-def _cleanup_old_exe() -> None:
-    """Remove leftover .old/.new files from previous update attempts."""
-    if not getattr(sys, "frozen", False):
-        return
-    cur = Path(sys.executable)
-    for suffix in (".old", ".new"):
-        leftover = cur.with_name(cur.name + suffix)
-        try:
-            leftover.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 # Where per-user data lives. Frozen (portable exe) -> next to the .exe so
@@ -994,10 +810,9 @@ TAB_INDEX: dict = {}  # tool name -> its frame widget (survives moves/duplicates
 TAB_LABELS: dict[str, str] = {}
 TAB_ICONS = {"busy": "⏳", "ok": "✅", "fail": "❌", "idle": ""}
 
-# Transfers/uploads that an app update would kill. Tab name -> human-readable
+# Transfers/uploads currently running. Tab name -> human-readable
 # description. Filled by job_start() at each download entry point and cleared
-# by job_end() (which set_tab_status calls on ok/fail). do_update() warns
-# about anything still listed here before swapping the exe.
+# by job_end() (which set_tab_status calls on ok/fail).
 ACTIVE_JOBS: dict[str, str] = {}
 
 
@@ -1012,7 +827,7 @@ def job_end(tab: str) -> None:
 def set_tab_status(name: str, state: str) -> None:
     """Mark a notebook tab busy / ok / fail / idle with a small icon prefix."""
     # ok / fail = job done; idle = job was cancelled or stopped. All three
-    # are terminal states for a tracked job, so clear the update guard.
+    # are terminal states for a tracked job, so clear the running-job guard.
     if state in ("ok", "fail", "idle"):
         job_end(name)
     try:
@@ -1457,7 +1272,7 @@ TAB_DESC = {
     "Gofile": "Download gofile.io shares with a guest account: folder trees, password shares, and resume.",
     "TitanCloud": "Download titancloud.site zfile shares. The anti-bot proof-of-work gate is solved automatically.",
     "Archive.org": "List and download archive.org items file-by-file. No account needed.",
-    "Settings": "Theme, accent colour, dark mode, error-log export, and app updates.",
+    "Settings": "Theme, accent colour, dark mode, error-log export, and app info.",
 }
 
 
@@ -5675,20 +5490,80 @@ def plex_clean_name(stem: str) -> str:
     return name or stem
 
 
-def plex_plan(folder: Path, recursive: bool = False) -> list[tuple[Path, Path]]:
-    """Scan folder for video files and return (old, new) rename pairs.
+def _plex_movie_folder_name(stem: str) -> str:
+    """Plex movie-folder name: cleaned title with a trailing bare year
+    becoming "(Year)" - "Movie.Name.2024.1080p.x264" -> "Movie Name (2024)"."""
+    clean = plex_clean_name(stem)
+    if _PLEX_SEASON_EP.search(clean) or _PLEX_SEASON_EP_ALT.search(clean):
+        return clean  # episode-ish folder name: just clean it, no year logic
+    ym = _PLEX_YEAR.search(clean)
+    if ym:
+        y = ym.group(1)
+        before = clean[:ym.start()].strip(" -.")
+        after = clean[ym.end():].strip(" -.")
+        if before and not after:
+            return f"{before} ({y})"
+    return clean
+
+
+def plex_plan(folder: Path, recursive: bool = False,
+              rename_folders: bool = True) -> tuple[list[tuple[Path, Path]], list[tuple[Path, Path]]]:
+    """Scan folder for video files and return (file_pairs, folder_pairs).
 
     Plex conventions applied:
     - junk tags removed, illegal characters stripped
     - SxxExx kept and normalised so episodes group into the right season
     - a bare 4-digit year near the end becomes "(Year)" for movie matching
     - names that already match are skipped
-    With recursive=True, subfolders are scanned too (files are renamed
-    inside their own folders).
+    - rename_folders: a subfolder holding exactly ONE video and no episode
+      token is treated as a movie folder and renamed too
+      ("Movie.Name.2024.1080p" -> "Movie Name (2024)"). File pairs are
+      remapped so apply() can rename the folder first, then the files.
+    With recursive=True, subfolders are scanned too.
     """
-    plan: list[tuple[Path, Path]] = []
+    files_plan: list[tuple[Path, Path]] = []
+    folders_plan: list[tuple[Path, Path]] = []
     if not folder.is_dir():
-        return plan
+        return files_plan, folders_plan
+    # --- movie folder pass (deepest folders first) ---
+    folder_renames: dict[Path, Path] = {}
+    if rename_folders:
+        dirs = sorted((p for p in folder.rglob("*") if p.is_dir()),
+                      key=lambda d: len(d.parts), reverse=True)
+        taken_names: set[str] = set()
+        for d in dirs:
+            if d == folder:
+                continue
+            try:
+                kids = [c for c in d.iterdir()]
+            except OSError:
+                continue
+            videos = [c for c in kids if c.is_file() and c.suffix.lower() in VIDEO_EXTS]
+            subdirs = [c for c in kids if c.is_dir()]
+            if len(videos) != 1 or subdirs:
+                continue  # not a single-movie folder (protects Show/Season layouts)
+            if _PLEX_SEASON_EP.search(d.name) or _PLEX_SEASON_EP_ALT.search(d.name):
+                continue  # episode folder: Plex matches on files, leave alone
+            clean = _plex_movie_folder_name(d.name)
+            if not clean or clean == d.name:
+                continue
+            new_d = d.with_name(clean)
+            if new_d.exists() or clean.lower() in taken_names:
+                continue
+            taken_names.add(clean.lower())
+            folder_renames[d] = new_d
+            folders_plan.append((d, new_d))
+
+    def _remap(p: Path) -> Path:
+        """Map a path through the pending folder renames (longest prefix wins)."""
+        for old_d, new_d in sorted(folder_renames.items(), key=lambda kv: len(kv[0].parts), reverse=True):
+            try:
+                rel = p.relative_to(old_d)
+                return new_d / rel if str(rel) != "." else new_d
+            except ValueError:
+                continue
+        return p
+
     taken: set[str] = set()
     files = sorted(folder.rglob("*")) if recursive else sorted(folder.iterdir())
     for p in files:
@@ -5717,42 +5592,74 @@ def plex_plan(folder: Path, recursive: bool = False) -> list[tuple[Path, Path]]:
                     clean = f"{before} ({y})"
         new_name = clean + p.suffix.lower()
         # collision guard (per folder, so recursive scans stay safe)
+        parent = _remap(p.parent)
         base, n = clean, 1
-        while new_name.lower() in taken or ((p.parent / new_name).exists() and (p.parent / new_name) != p):
+        while (new_name.lower() in taken or
+               ((parent / new_name).exists() and (parent / new_name) != p)):
             n += 1
             new_name = f"{base} ({n}){p.suffix.lower()}"
         taken.add(new_name.lower())
         if new_name != p.name:
-            plan.append((p, p.parent / new_name))
-    return plan
+            files_plan.append((_remap(p), parent / new_name))
+    # folder renames deepest-first so parents exist when children move
+    folders_plan.sort(key=lambda kv: len(kv[0].parts), reverse=True)
+    return files_plan, folders_plan
+
+
+_EP_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])S(\d{1,2})\s*E\s*(\d{1,3})(?!\d)", re.I)
+_EP_TOKEN_ALT_RE = re.compile(r"(?<![A-Za-z0-9])(\d{1,2})\s*[xX]\s*(\d{1,3})(?!\d)")
+
+
+def _episode_tail_title(stem: str) -> str:
+    """The episode title text that sits after the SxxExx token, if any:
+    'Art - S02E12 - Science Fun' -> 'Science Fun'. Quality/codec junk and
+    [group] tags are stripped."""
+    s = re.sub(r"\s+", " ", stem.replace(".", " ").replace("_", " ")).strip()
+    m = _EP_TOKEN_RE.search(s) or _EP_TOKEN_ALT_RE.search(s)
+    if not m:
+        return ""
+    tail = s[m.end():]
+    tail = re.sub(r"\b(1080|720|2160|480)p?\b", "", tail, flags=re.I)
+    tail = re.sub(r"\b(web(-| )?dl|webrip|hdtv|dvdrip|bluray|bdrip|x26[45]|h26[45]|hevc|aac|repack|proper|internal)\b",
+                  "", tail, flags=re.I)
+    tail = re.sub(r"\[[^\]]*\]", " ", tail)
+    tail = re.sub(r"^[\s\u2013\u2014:-]+", "", tail)
+    return tail.strip(" \u2013\u2014.,-")
 
 
 def show_episode_plan(src_dir: Path, show: str, season: int, titles: list[str],
-                      first_ep: int = 1) -> list[tuple[Path, Path]]:
+                      first_ep: int = 1, recursive: bool = False) -> list[tuple[Path, Path]]:
     """Plan a Plex TV-library layout for a pile of episode files.
 
-    Takes unsorted video files from src_dir and returns (old, new) pairs that
-    move+rename them into:
-        src_dir/<Show>/Season XX/<Show> - SXXEXX[ - Episode title].ext
+    FILE NAMES WIN: a file that already carries an episode code
+    (S02E12 / 2x12) keeps that season and episode - it is never renumbered
+    by list order. Its title text after the code ('... - Science Fun') is
+    kept too. Only files with NO code fall back to sequential numbering
+    from ``first_ep`` using the pasted ``titles`` list (titles[i] is the
+    i-th untagged file). Files already in the exact target layout are
+    skipped entirely.
 
-    ``titles`` maps files to episodes in sorted order: titles[i] is the name
-    for the i-th file (from first_ep). Missing/short titles fall back to a
-    bare episode number. Titles are cleaned with the same junk stripper as
-    the Rename tab.
+    Layout: src_dir/<Show>/Season XX/<Show> - SXXEXX[ - Episode title].ext
     """
     show_clean = plex_clean_name(show.strip()).strip() or "Show"
-    season_dir = src_dir / show_clean / f"Season {season:02d}"
-    files = sorted(p for p in src_dir.iterdir()
-                   if p.is_file() and p.suffix.lower() in VIDEO_EXTS
-                   and p.parent == src_dir)
+    files = (sorted(src_dir.rglob("*")) if recursive else sorted(src_dir.iterdir()))
+    files = [p for p in files if p.is_file() and p.suffix.lower() in VIDEO_EXTS]
     plan: list[tuple[Path, Path]] = []
     taken: set[str] = set()
-    for i, p in enumerate(files):
-        ep = first_ep + i
-        title = titles[i].strip() if i < len(titles) else ""
-        if title:
-            title = plex_clean_name(title)
-        name = f"{show_clean} - S{season:02d}E{ep:02d}"
+    seq = first_ep
+    ti = 0  # index into the pasted titles list (untagged files only)
+    for p in files:
+        parsed = plex_parse_episode(p.stem)
+        if parsed:
+            s, ep = parsed[1], parsed[2]
+            title = _episode_tail_title(p.stem)
+        else:
+            s, ep = season, seq
+            seq += 1
+            title = plex_clean_name(titles[ti].strip()) if ti < len(titles) and titles[ti].strip() else ""
+            ti += 1
+        season_dir = src_dir / show_clean / f"Season {s:02d}"
+        name = f"{show_clean} - S{s:02d}E{ep:02d}"
         if title:
             name += f" - {title}"
         new_name = name + p.suffix.lower()
@@ -5761,7 +5668,10 @@ def show_episode_plan(src_dir: Path, show: str, season: int, titles: list[str],
             n += 1
             new_name = f"{name} ({n}){p.suffix.lower()}"
         taken.add(new_name.lower())
-        plan.append((p, season_dir / new_name))
+        new = season_dir / new_name
+        if new == p:
+            continue  # already exactly where it belongs
+        plan.append((p, new))
     return plan
 
 
@@ -6910,6 +6820,396 @@ def import_suqp(parent) -> None:
     ttk.Button(row, text="Cancel", command=win.destroy).pack(side="right", padx=8)
 
 
+# --- plex metadata writer (Rename tab: show builder + cleanup) -----------------
+
+# MKVToolNix lookup: mkvpropedit edits metadata in place without re-encoding.
+def find_mkvpropedit() -> str | None:
+    import shutil
+    exe = "mkvpropedit.exe" if os.name == "nt" else "mkvpropedit"
+    memo = APP_DIR / ".mkvtoolnix_path.txt"
+    if memo.exists():
+        d = Path(memo.read_text(encoding="utf-8").strip())
+        if (d / exe).exists():
+            return str(d / exe)
+    for env in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        v = os.environ.get(env)
+        if not v:
+            continue
+        d = Path(v) / "MKVToolNix"
+        if (d / exe).exists():
+            try:
+                memo.write_text(str(d), encoding="utf-8")
+            except OSError:
+                pass
+            return str(d / exe)
+    td = tools_dir()
+    if (td / exe).exists():
+        return str(td / exe)
+    found = shutil.which("mkvpropedit")
+    return found
+
+
+# compact language map for track-name guessing:
+# keyword -> (ietf code, display name)
+PLEX_LANGS = [
+    (("english", "eng", "dub"), "en", "English"),
+    (("japanese", "jpn"), "ja", "Japanese"),
+    (("spanish", "esp", "latino"), "es", "Spanish"),
+    (("french", "vfq", "vostfr"), "fr", "French"),
+    (("german", "dee"), "de", "German"),
+    (("italian", "ita"), "it", "Italian"),
+    (("portuguese", "por"), "pt", "Portuguese"),
+    (("russian", "rus"), "ru", "Russian"),
+    (("chinese", "mandarin", "zh"), "zh", "Chinese"),
+    (("korean", "kor"), "ko", "Korean"),
+    (("hindi", "hin"), "hi", "Hindi"),
+    (("arabic", "ara"), "ar", "Arabic"),
+    (("polish", "lektor", "pol"), "pl", "Polish"),
+    (("dutch", "dut"), "nl", "Dutch"),
+    (("turkish", "tur"), "tr", "Turkish"),
+    (("thai", "tha"), "th", "Thai"),
+    (("vietnamese", "vie"), "vi", "Vietnamese"),
+    (("ukrainian", "ukr"), "uk", "Ukrainian"),
+    (("swedish", "swe"), "sv", "Swedish"),
+    (("norwegian", "nor"), "nb", "Norwegian"),
+    (("danish", "dan"), "da", "Danish"),
+    (("finnish", "fin"), "fi", "Finnish"),
+    (("czech", "cze", "ces"), "cs", "Czech"),
+    (("hebrew", "heb"), "he", "Hebrew"),
+    (("greek", "gre", "ell"), "el", "Greek"),
+]
+PLEX_LANG_TYPOS = {"englsih": "english", "engish": "english", "enlgish": "english",
+                   "engilsh": "english", "englsh": "english", "englishh": "english",
+                   "japnese": "japanese", "japaneese": "japanese", "japenese": "japanese",
+                   "japansese": "japanese", "japanse": "japanese"}
+
+
+def plex_guess_lang(name: str, ietf: str, lang: str) -> str:
+    """Best-guess IETF language code for a track, or "" when unclear.
+    Typo-tolerant name check first, then the existing tags."""
+    import re as _re
+    n = (name or "").lower()
+    for bad, good in PLEX_LANG_TYPOS.items():
+        n = _re.sub(rf"(?i)\b{bad}\b", good, n)
+    for keys, code, _disp in PLEX_LANGS:
+        if any(_re.search(rf"\b{key}\b", n) for key in keys):
+            return code
+    for raw in (ietf, lang):
+        part = (raw or "").lower().split("-")[0]
+        if part in ("", "und", "unk", "none", "mul"):
+            continue
+        for keys, code, _disp in PLEX_LANGS:
+            if part == code or part in keys:
+                return code
+    return ""
+
+
+def plex_write_mkv_metadata(path: Path, title: str, fix_langs: bool) -> tuple[bool, str]:
+    """Write the internal MKV title (and optionally fill missing language
+    tags) with mkvpropedit. In-place, no re-encode. Returns (ok, message)."""
+    import json as _json
+    import subprocess
+    edit = find_mkvpropedit()
+    if not edit:
+        return False, "MKVToolNix not found"
+    args = [edit, str(path)]
+    if title:
+        args += ["--edit", "info", "--set", f"title={title}"]
+    if fix_langs:
+        merge = Path(edit).parent / ("mkvmerge.exe" if os.name == "nt" else "mkvmerge")
+        if merge.exists():
+            try:
+                proc = subprocess.run([str(merge), "-J", str(path)],
+                                      capture_output=True, text=True, timeout=120,
+                                      encoding="utf-8", errors="replace")
+                if proc.returncode == 0:
+                    data = _json.loads(proc.stdout)
+                    counts: dict[str, int] = {}
+                    for row in data.get("tracks", []):
+                        typ = row.get("type", "")
+                        if typ not in ("audio", "subtitles"):
+                            continue
+                        props = row.get("properties", {}) or {}
+                        counts[typ] = counts.get(typ, 0) + 1
+                        key = typ[0].upper() + str(counts[typ])
+                        cur = (props.get("language_ietf") or props.get("language") or "").lower()
+                        if cur and not cur.startswith(("und", "unk", "none")):
+                            continue  # already tagged - leave it alone
+                        guess = plex_guess_lang(props.get("track_name", "") or "",
+                                                props.get("language_ietf", "") or "",
+                                                props.get("language", "") or "")
+                        if guess:
+                            args += ["--edit", f"track:{key}", "--set", f"language={guess}"]
+            except Exception:  # noqa: BLE001 - language pass is best-effort
+                pass
+    if len(args) == 2:
+        return True, "nothing to write"
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=120,
+                              encoding="utf-8", errors="replace")
+        if proc.returncode == 0:
+            return True, "ok"
+        return False, (proc.stderr or proc.stdout or "").strip()[-200:]
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:200]
+
+
+# --- TMDB episode metadata (Rename tab: show builder) --------------------------
+#
+# Free TMDB account + API key: https://www.themoviedb.org/settings/api
+# The key is stored in settings.json next to this tool and only ever sent to
+# api.themoviedb.org.
+#
+# Plex (as a Jellyfin-style "personal media" setup) reads embedded tags from
+# the files themselves when the library agent is set to NFO or when tags are
+# embedded. The tags written here (show title, episode name, SxxExx, TMDB
+# ids, overview) are what Jellyfin/Plex pick up for metadata refresh.
+
+TMDB_API = "https://api.themoviedb.org/3"
+
+
+def tmdb_get(path: str, params: dict, timeout: int = 15) -> dict:
+    """One GET against the TMDB API. Accepts BOTH credential formats:
+    - v3 API key (32-char hex): sent as the api_key query parameter
+    - v4 read access token (JWT, starts with 'eyJ'): sent as a Bearer header
+    Returns the parsed JSON dict; raises on transport/HTTP errors."""
+    import urllib.parse
+    key = params.pop("api_key", "") or ""
+    qs = urllib.parse.urlencode(params)
+    url = f"{TMDB_API}{path}"
+    if qs:
+        url += f"?{qs}"
+    headers = {
+        "User-Agent": UA,
+        "Accept": "application/json",
+    }
+    if key.startswith("eyJ"):
+        # v4 read access token -> Bearer auth
+        headers["Authorization"] = f"Bearer {key}"
+    elif key:
+        sep = "&" if "?" in url else "?"
+        url += f"{sep}api_key={urllib.parse.quote(key)}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def tmdb_search_show(api_key: str, name: str, year: int | None = None) -> list[dict]:
+    """Search TV shows by name (optional first-air-year hint)."""
+    params = {"query": name, "include_adult": "false", "language": "en-US"}
+    if year:
+        params["first_air_date_year"] = str(year)
+    data = tmdb_get("/search/tv", params | {"api_key": api_key})
+    return data.get("results") or []
+
+
+def tmdb_season_episodes(api_key: str, tv_id: int, season: int) -> list[dict]:
+    """All episode entries for one season, in air order."""
+    data = tmdb_get(f"/tv/{tv_id}/season/{season}", {}, {"api_key": api_key})
+    return data.get("episodes") or []
+
+
+def tmdb_show_info(api_key: str, tv_id: int) -> dict:
+    data = tmdb_get(f"/tv/{tv_id}", {}, {"api_key": api_key})
+    return data or {}
+
+
+def _tmdb_match_by_title(by_num: dict[int, dict], stem: str) -> dict | None:
+    """Last-resort episode match: when the parsed episode number has no entry
+    (file numbering can differ from TMDB), try matching the episode title text
+    found in the stem against season episode names."""
+    s = re.sub(r"\s+", " ", stem.replace(".", " ").replace("_", " ")).lower()
+    # title text usually sits after the SxxExx token: "Show - S01E02 - Title"
+    tail = re.split(r"(?<![A-Za-z0-9])S\d{1,2}\s*E\s*\d{1,3}(?!\d)", s)
+    title = (tail[-1] if len(tail) > 1 else s).strip(" -\u2013\u2014.,")
+    title = re.sub(r"\b(1080|720|2160)p?\b|\bweb(-| )?dl\b|\bx26[45]\b|\baac\b",
+                   "", title).strip(" -\u2013\u2014.,")
+    if len(title) < 3:
+        return None
+    for entry in by_num.values():
+        name = (entry.get("name") or "").lower().strip()
+        if name and (name == title or name in title or title in name):
+            return entry
+    return None
+
+
+def plex_parse_episode(stem: str) -> tuple[str, int, int, int | None] | None:
+    """Extract (show, season, episode, optional year) from a file or folder
+    name. Handles the shapes downloads and this tool's own output use:
+      'Kill.Tony.S01E02.1080p.WEB'        -> ('Kill Tony', 1, 2, None)
+      'Show - S01E02 - Ep Title'          -> ('Show', 1, 2, None)
+      'Show 1x02'                         -> ('Show', 1, 2, None)
+      'Show Name 2023 S02E05'             -> ('Show Name', 2, 5, 2023)
+    Returns None when no episode token is present."""
+    s = re.sub(r"\s+", " ", stem.replace(".", " ").replace("_", " ")).strip()
+    m = (re.search(r"(?<![A-Za-z0-9])S(\d{1,2})\s*E\s*(\d{1,3})(?!\d)", s, re.I)
+         or re.search(r"(?<![A-Za-z0-9])(\d{1,2})\s*[xX]\s*(\d{1,3})(?!\d)", s))
+    if not m:
+        return None
+    season = int(m.group(1))
+    episode = int(m.group(2))
+    # season 0 is valid: specials are numbered S00Exx
+    if not (0 <= season <= 99 and 1 <= episode <= 999):
+        return None
+    before = s[:m.start()].strip(" -\u2013\u2014.,")
+    year = None
+    ym = re.search(r"\b((?:19|20)\d{2})\b\s*$", before)
+    if ym:
+        year = int(ym.group(1))
+        before = before[:ym.start()].strip(" -\u2013\u2014.,")
+    show = plex_clean_name(before)
+    if not show or show.lower() == stem.lower():
+        return None
+    return show, season, episode, year
+
+
+def _tmdb_pick_show(parent, hits: list[dict]):
+    """Ask the user which TMDB result is the right show. Returns the chosen
+    result dict, or None if cancelled. Multiple matches are common (remakes,
+    foreign versions), so this beats guessing."""
+    import tkinter as tk
+    from tkinter import ttk
+    if len(hits) == 1:
+        return hits[0]
+    win = tk.Toplevel(parent)
+    win.title("Which show?")
+    win.configure(bg=T("bg"))
+    win.transient(parent)
+    win.grab_set()
+    win.geometry("520x360")
+    ttk.Label(win, text="TMDB found several shows. Pick the right one:").pack(padx=12, pady=(12, 6), anchor="w")
+    labels = []
+    for h in hits[:40]:
+        yr = (h.get("first_air_date") or "")[:4]
+        orig = h.get("original_name") or ""
+        label = f"{h.get('name')}" + (f" ({yr})" if yr else "")
+        if orig and orig != h.get("name"):
+            label += f"  -  {orig}"
+        ov = (h.get("overview") or "").strip().replace("\n", " ")
+        if ov:
+            label += f"\n      {ov[:110]}{'...' if len(ov) > 110 else ''}"
+        labels.append(label)
+    var = tk.StringVar(value=labels[0])
+    box = tk.Listbox(win, activestyle="none", height=8)
+    for lb in labels:
+        box.insert("end", lb.splitlines()[0])
+    box.pack(fill="both", expand=True, padx=12, pady=6)
+    box.selection_set(0)
+    detail = tk.Text(win, height=4, wrap="word", bg=T("log"), fg=T("log_fg"),
+                     relief="flat", font=("Segoe UI", 9))
+    detail.pack(fill="x", padx=12, pady=(0, 8))
+
+    def show_detail(_e=None) -> None:
+        sel = box.curselection()
+        detail.configure(state="normal")
+        detail.delete("1.0", "end")
+        if sel:
+            detail.insert("end", labels[sel[0]])
+        detail.configure(state="disabled")
+
+    box.bind("<<ListboxSelect>>", show_detail)
+    show_detail()
+    result: dict | None = {"pick": None}
+
+    def ok() -> None:
+        sel = box.curselection()
+        result["pick"] = hits[sel[0]] if sel else None
+        win.destroy()
+
+    btns = ttk.Frame(win)
+    btns.pack(fill="x", padx=12, pady=(0, 12))
+    ttk.Button(btns, text="Use this show", style="Accent.TButton", command=ok).pack(side="left")
+    ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="left", padx=8)
+    parent.wait_window(win)
+    return result["pick"]
+
+
+def _tmdb_first_air_year(info: dict) -> int | None:
+    d = (info or {}).get("first_air_date") or ""
+    return int(d[:4]) if len(d) >= 4 and d[:4].isdigit() else None
+
+
+def tmdb_episode_nfo_xml(payload: dict) -> str:
+    """Build a Jellyfin/Plex <episode> NFO document from TMDB data."""
+    from xml.sax.saxutils import escape
+
+    def tag(name: str, value) -> str:
+        value = "" if value is None else str(value).strip()
+        return f"  <{name}>{escape(value)}</{name}>\n" if value else ""
+
+    parts = ["<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<episode>\n"]
+    parts.append(tag("title", payload.get("name")))
+    parts.append(tag("originaltitle", payload.get("original_name")))
+    parts.append(tag("showtitle", payload.get("show_name")))
+    parts.append(tag("season", payload.get("season")))
+    parts.append(tag("episode", payload.get("episode")))
+    parts.append(tag("plot", payload.get("overview")))
+    parts.append(tag("premiered", payload.get("premiered")))
+    parts.append(tag("runtime", payload.get("runtime")))
+    rating = payload.get("rating")
+    if rating:
+        parts.append(f"  <rating>{rating}</rating>\n")
+        parts.append("  <votes>" + str(payload.get("votes") or 0) + "</votes>\n")
+    ep_id = payload.get("episode_id")
+    if ep_id:
+        parts.append(f'  <uniqueid type="tmdb" default="true">{ep_id}</uniqueid>\n')
+        parts.append(f"  <id>tmdb-{ep_id}</id>\n")
+    if payload.get("show_tvdb_id"):
+        parts.append(f'  <tvdbid>{payload["show_tvdb_id"]}</tvdbid>\n')
+    if payload.get("show_id"):
+        parts.append(f'  <tmdbid>{payload["show_id"]}</tmdbid>\n')
+    parts.append("</episode>\n")
+    return "".join(parts)
+
+
+def tmdb_show_nfo_xml(info: dict) -> str:
+    """Build a <tvshow> NFO for the show folder (helps matchers lock on)."""
+    from xml.sax.saxutils import escape
+
+    def tag(name: str, value) -> str:
+        value = "" if value is None else str(value).strip()
+        return f"  <{name}>{escape(value)}</{name}>\n" if value else ""
+
+    parts = ["<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<tvshow>\n"]
+    parts.append(tag("title", info.get("name")))
+    parts.append(tag("originaltitle", info.get("original_name")))
+    parts.append(tag("plot", info.get("overview")))
+    parts.append(tag("premiered", info.get("first_air_date")))
+    ids = info.get("external_ids") or {}
+    if ids.get("tvdb_id"):
+        parts.append(f'  <tvdbid>{ids["tvdb_id"]}</tvdbid>\n')
+    if ids.get("imdb_id"):
+        parts.append(f'  <imdbid>{ids["imdb_id"]}</imdbid>\n')
+    if info.get("id"):
+        parts.append(f'  <id>tmdb-{info["id"]}</id>\n')
+        parts.append(f'  <tmdbid>{info["id"]}</tmdbid>\n')
+    parts.append("</tvshow>\n")
+    return "".join(parts)
+
+
+def tmdb_write_episode_nfo(video: Path, payload: dict) -> tuple[bool, str]:
+    """Write <video>.nfo beside the episode - the sidecar Plex/Jellyfin read
+    for episode title, plot, air date and TMDB ids."""
+    try:
+        video.with_suffix(".nfo").write_text(tmdb_episode_nfo_xml(payload),
+                                             encoding="utf-8")
+        return True, "ok"
+    except OSError as exc:
+        return False, str(exc)[:200]
+
+
+def tmdb_write_show_nfo(show_dir: Path, info: dict) -> tuple[bool, str]:
+    """Write tvshow.nfo once per show folder."""
+    target = show_dir / "tvshow.nfo"
+    try:
+        if target.exists():
+            return True, "exists"
+        target.write_text(tmdb_show_nfo_xml(info), encoding="utf-8")
+        return True, "ok"
+    except OSError as exc:
+        return False, str(exc)[:200]
+
+
 def build_rename(parent) -> None:
     """Dedicated Plex file-naming tab with two modes:
     - Clean up: scan a folder and rename files to Plex-friendly names.
@@ -6936,7 +7236,7 @@ def build_rename(parent) -> None:
         path_var = tk.StringVar(value=saved)
         recursive_var = tk.BooleanVar(value=bool(load_settings().get("rename_recursive")))
         status_var = tk.StringVar(value="Pick a folder, scan it, review the preview, then apply.")
-        state = {"plan": [], "history": []}  # history: batches of (new, old) for undo
+        state = {"plan": [], "folders": [], "history": []}  # history: (file, folder) batches for undo
 
         frm = ttk.Frame(parent, padding=14)
         frm.pack(fill="both", expand=True)
@@ -6991,10 +7291,13 @@ def build_rename(parent) -> None:
         def _fill_preview() -> None:
             preview.configure(state="normal")
             preview.delete("1.0", "end")
-            plan = state["plan"]
-            if not plan:
+            plan, folders = state["plan"], state.get("folders", [])
+            if not plan and not folders:
                 preview.insert("end", "Nothing to rename - every file is already Plex-friendly.\n")
             else:
+                for old, new in folders:
+                    preview.insert("end", "[folder] " + old.name + "\n", "old")
+                    preview.insert("end", "    ->  " + new.name + "/\n", "new")
                 for old, new in plan:
                     rel = str(old.parent.relative_to(_scan_folder())) if old.parent != _scan_folder() else ""
                     prefix = (rel + os.sep) if rel and rel != "." else ""
@@ -7002,7 +7305,7 @@ def build_rename(parent) -> None:
                     preview.insert("end", old.name + "\n", "old")
                     preview.insert("end", "    ->  " + new.name + "\n", "new")
             preview.configure(state="disabled")
-            bar.configure(value=100 if plan else 0)
+            bar.configure(value=100 if (plan or folders) else 0)
 
         def _scan_folder() -> Path:
             return state.get("folder") or Path(".")
@@ -7013,43 +7316,69 @@ def build_rename(parent) -> None:
                 messagebox.showinfo("Rename", "Choose a valid folder first.")
                 return
             path_file.write_text(str(folder), encoding="utf-8")
-            plan = plex_plan(folder, recursive=recursive_var.get())
+            plan, folders = plex_plan(folder, recursive=recursive_var.get())
             state["plan"] = plan
+            state["folders"] = folders
             state["folder"] = folder
             _fill_preview()
-            status_var.set(f"{len(plan)} file(s) ready to rename" if plan else "Nothing to rename - all files are already Plex-friendly")
+            n = len(plan) + len(folders)
+            status_var.set(f"{n} rename(s) ready" + (f" ({len(folders)} folder(s))" if folders else "")
+                           if n else "Nothing to rename - all files are already Plex-friendly")
 
         def apply_renames() -> None:
-            plan = state["plan"]
-            if not plan:
+            plan, folders = state["plan"], state.get("folders", [])
+            if not plan and not folders:
                 status_var.set("Scan first - no rename plan yet.")
                 return
-            if not messagebox.askyesno("Apply renames", f"Rename {len(plan)} file(s) now?\nYou can undo afterwards."):
+            msg = f"Rename {len(plan)} file(s)"
+            if folders:
+                msg += f" and {len(folders)} movie folder(s)"
+            msg += " now?\nYou can undo afterwards."
+            if not messagebox.askyesno("Apply renames", msg):
                 return
             done = 0
-            batch: list[tuple[Path, Path]] = []
+            fbatch: list[tuple[Path, Path]] = []
+            dbatch: list[tuple[Path, Path]] = []
+            # folders first (deepest-first already from plex_plan), then files
+            for old, new in folders:
+                try:
+                    if old.exists() and not new.exists():
+                        old.rename(new)
+                        dbatch.append((new, old))  # undo = back to old name
+                        done += 1
+                except OSError as exc:
+                    toast(f"Failed folder {old.name} - {exc}", "fail")
             for old, new in plan:
                 try:
                     if old.exists() and not new.exists():
                         old.rename(new)
-                        batch.append((new, old))  # undo = back to old name
+                        fbatch.append((new, old))
                         done += 1
                 except OSError as exc:
                     toast(f"Failed: {old.name} - {exc}", "fail")
-            if batch:
-                state["history"].append(batch)
+            if fbatch or dbatch:
+                state["history"].append((fbatch, dbatch))
                 session_note(True)
-            toast(f"Renamed {done} file(s)", "ok" if done else "info")
-            status_var.set(f"Renamed {done} file(s)" + (f" - {len(plan) - done} skipped" if done < len(plan) else ""))
+            toast(f"Renamed {done} item(s)", "ok" if done else "info")
+            status_var.set(f"Renamed {done} item(s)" + (f" - {len(plan) + len(folders) - done} skipped"
+                           if done < len(plan) + len(folders) else ""))
             scan()
 
         def undo_last() -> None:
             if not state["history"]:
                 status_var.set("Nothing to undo.")
                 return
-            batch = state["history"].pop()
+            fbatch, dbatch = state["history"].pop()
             done = 0
-            for new, old in batch:
+            # files back first, then folders
+            for new, old in fbatch:
+                try:
+                    if new.exists() and not old.exists():
+                        new.rename(old)
+                        done += 1
+                except OSError:
+                    pass
+            for new, old in dbatch:
                 try:
                     if new.exists() and not old.exists():
                         new.rename(old)
@@ -7114,16 +7443,29 @@ def build_rename(parent) -> None:
         ttk.Spinbox(opts, from_=1, to=99, textvariable=season_var, width=4).pack(side="left", padx=(8, 16))
         ttk.Label(opts, text="First episode #").pack(side="left")
         ttk.Spinbox(opts, from_=1, to=9999, textvariable=first_ep_var, width=5).pack(side="left", padx=(8, 0))
+        meta_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opts, text="Write Plex metadata (MKV title + language tags)",
+                        variable=meta_var).pack(side="left", padx=(20, 0))
+        tmdb_var = tk.BooleanVar(value=bool(load_settings().get("shows_tmdb")))
+        ttk.Checkbutton(opts, text="Fetch episode metadata from TMDB",
+                        variable=tmdb_var).pack(side="left", padx=(12, 0))
+        scan_sub_var = tk.BooleanVar(value=bool(load_settings().get("shows_recursive")))
+        ttk.Checkbutton(opts, text="Include subfolders (e.g. Specials)",
+                        variable=scan_sub_var).pack(side="left", padx=(12, 0))
 
         def persist(*_a) -> None:
             save_setting("shows_name", show_var.get().strip())
             save_setting("shows_season", season_var.get())
             save_setting("shows_first_ep", first_ep_var.get())
+            save_setting("shows_tmdb", tmdb_var.get())
+            save_setting("shows_recursive", scan_sub_var.get())
 
         show_var.trace_add("write", persist)
+        tmdb_var.trace_add("write", persist)
+        scan_sub_var.trace_add("write", persist)
 
         # --- episode title list ---
-        ttk.Label(frm, text="Episode list  (one title per line, in episode order — leave a line blank to skip its title)").grid(
+        ttk.Label(frm, text="Episode list  (titles for files WITHOUT an SxxExx code, in order — coded files keep their own name)").grid(
             row=2, column=0, columnspan=3, sticky="w", pady=(0, 4))
         titles_host = ttk.Frame(frm)
         titles_host.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(0, 8))
@@ -7175,7 +7517,7 @@ def build_rename(parent) -> None:
             path_file.write_text(str(folder), encoding="utf-8")
             persist()
             plan = show_episode_plan(folder, show_var.get(), season_var.get(), _titles(),
-                                     max(1, first_ep_var.get()))
+                                     max(1, first_ep_var.get()), recursive=scan_sub_var.get())
             state["plan"] = plan
             preview.configure(state="normal")
             preview.delete("1.0", "end")
@@ -7197,12 +7539,28 @@ def build_rename(parent) -> None:
             if not plan:
                 status_var.set("Scan first - no plan yet.")
                 return
+            write_meta = meta_var.get() or tmdb_var.get()
+            if write_meta and not find_mkvpropedit():
+                if not messagebox.askyesno(
+                        "Build library",
+                        "MKVToolNix not found - the metadata pass needs its mkvpropedit.\n\n"
+                        "Build the folder structure only? (Or install MKVToolNix from "
+                        "mkvtoolnix.de and rerun for full metadata.)"):
+                    return
+                write_meta = False
             if not messagebox.askyesno("Build library",
-                                       f"Move + rename {len(plan)} file(s) into the show folder?\nYou can undo afterwards."):
+                                       f"Move + rename {len(plan)} file(s) into the show folder?\n"
+                                       + ("MKV files also get the Plex metadata written "
+                                          "(internal title + language tags).\n" if meta_var.get() else "")
+                                       + ("Episode metadata from TMDB will be fetched and "
+                                          "embedded.\n" if tmdb_var.get() else "")
+                                       + "\nYou can undo the moves afterwards."):
                 return
             done = 0
             batch: list[tuple[Path, Path]] = []
             created_dirs: set[Path] = set()
+            meta_queue: list[tuple[Path, str]] = []  # (new path, internal title)
+            skipped_meta = 0
             for old, new in plan:
                 try:
                     if not old.exists():
@@ -7215,14 +7573,191 @@ def build_rename(parent) -> None:
                     _shutil.move(str(old), str(new))
                     batch.append((new, old))
                     done += 1
+                    if write_meta:
+                        if new.suffix.lower() in (".mkv", ".mka", ".webm"):
+                            # the new stem IS the Plex name: "Show - S01E02 - Title"
+                            meta_queue.append((new, new.stem))
+                        else:
+                            skipped_meta += 1
                 except OSError as exc:
                     toast(f"Failed: {old.name} - {exc}", "fail")
+            # TMDB pass runs on the moved files. The file name is the
+            # reference: its parsed SxxExx drives the lookup and episode
+            # number. The show name field (when filled) overrides the
+            # per-file parsed show so "Art - S02E12" looks up the real
+            # show instead of "Art".
+            tmdb_plan: list[tuple] = []  # (path, show_for_search, season, episode)
+            tmdb_unparsed = 0
+            show_field = show_var.get().strip()
+            if tmdb_var.get() and meta_queue:
+                fallback = max(1, first_ep_var.get())
+                for p, _t in meta_queue:
+                    parsed = plex_parse_episode(p.stem)
+                    if parsed:
+                        tmdb_plan.append((p, show_field or parsed[0], parsed[1], parsed[2]))
+                    elif show_field:
+                        tmdb_plan.append((p, show_field, season_var.get(), fallback))
+                        fallback += 1
+                        tmdb_unparsed += 1
             if batch:
                 state["history"].append((batch, created_dirs))
                 session_note(True, done)
-            toast(f"Built library: {done} episode(s)", "ok" if done else "info")
-            status_var.set(f"Moved {done} file(s) into {plan[0][1].parent.parent.name}/")
-            scan()
+
+            def meta_work() -> None:
+                ok = fail = 0
+                for i, (p, title) in enumerate(meta_queue, 1):
+                    if state.get("cancel"):
+                        break
+                    root.after(0, lambda i=i: status_var.set(f"Writing metadata {i}/{len(meta_queue)}: {p.name}"))
+                    good, _msg = plex_write_mkv_metadata(p, title, True)
+                    ok += good
+                    fail += (not good)
+                def finish() -> None:
+                    msg = f"Built library: {done} episode(s)"
+                    if meta_queue:
+                        msg += f" - metadata written on {ok} file(s)" + (f", {fail} failed" if fail else "")
+                    if skipped_meta:
+                        msg += f" ({skipped_meta} non-MKV moved without metadata)"
+                    toast(msg, "ok" if not fail else "warn", seconds=8)
+                    status_var.set(msg)
+                    set_tab_status("Rename", "ok" if not fail else "warn")
+                root.after(0, finish)
+
+            def tmdb_work(api_key: str) -> None:
+                """Fetch TMDB metadata and write NFO sidecars for each moved
+                episode. The file name is the reference: its parsed SxxExx
+                drives both the TMDB lookup and the episode number, so a
+                file tagged S02E12 is never matched to a different episode.
+                Files are grouped per (show, season) so mixed folders work
+                in one pass, and each show is only looked up once."""
+                ok = fail = skipped = 0
+                notes: list[str] = []
+                cache: dict[str, tuple | None] = {}
+
+                def resolve(gshow: str):
+                    if gshow in cache:
+                        return cache[gshow]
+                    res = None
+                    try:
+                        hits = tmdb_search_show(api_key, gshow)
+                        if hits:
+                            picked = hits[0] if len(hits) == 1 else _tmdb_pick_show(root, hits)
+                            if picked:
+                                info = tmdb_show_info(api_key, int(picked["id"]))
+                                res = (int(picked["id"]), info, picked)
+                    except Exception as exc:  # noqa: BLE001 - report, don't crash
+                        notes.append(f"{gshow}: {exc}")
+                    cache[gshow] = res
+                    return res
+
+                groups: dict[tuple, list] = {}
+                for p, gshow, gseason, ep in tmdb_plan:
+                    groups.setdefault((gshow, gseason), []).append((p, ep))
+
+                for gi, ((gshow, gseason), items) in enumerate(groups.items(), 1):
+                    if state.get("cancel"):
+                        break
+                    root.after(0, lambda g=gshow, gs=gseason, gi=gi: status_var.set(
+                        f"TMDB: [{gi}/{len(groups)}] '{g}' season {gs}..."))
+                    res = resolve(gshow)
+                    if not res:
+                        if not any(n.startswith(gshow) for n in notes):
+                            notes.append(f"no TMDB match for '{gshow}'")
+                        skipped += len(items)
+                        continue
+                    tv_id, info, picked = res
+                    if items:  # one tvshow.nfo per show folder
+                        tmdb_write_show_nfo(items[0][0].parent.parent, info)
+                    try:
+                        eps = tmdb_season_episodes(api_key, tv_id, gseason)
+                    except Exception:  # noqa: BLE001 - season missing on TMDB
+                        eps = []
+                    by_num = {int(e.get("episode_number") or 0): e for e in eps if e}
+                    for p, ep in items:
+                        if state.get("cancel"):
+                            break
+                        root.after(0, lambda p=p: status_var.set(f"TMDB: {p.name}"))
+                        # exact episode number first; only when that number
+                        # has no entry, fall back to matching the episode
+                        # title text from the file name
+                        entry = by_num.get(ep) or _tmdb_match_by_title(by_num, p.stem)
+                        if not entry:
+                            skipped += 1
+                            continue
+                        payload = {
+                            "name": entry.get("name") or "",
+                            "original_name": entry.get("name") or "",
+                            "overview": entry.get("overview") or "",
+                            "episode_id": entry.get("id") or 0,
+                            "show_name": info.get("name") or picked.get("name") or "",
+                            "show_id": tv_id,
+                            "show_tvdb_id": (info.get("external_ids") or {}).get("tvdb_id") or "",
+                            "season": gseason,
+                            "episode": int(entry.get("episode_number") or ep),
+                            "premiered": entry.get("air_date") or "",
+                            "runtime": entry.get("runtime") or "",
+                            "rating": entry.get("vote_average") or "",
+                            "votes": entry.get("vote_count") or 0,
+                        }
+                        good, _msg = tmdb_write_episode_nfo(p, payload)
+                        ok += good
+                        fail += (not good)
+
+                def finish() -> None:
+                    msg = f"Built library: {done} episode(s)"
+                    if meta_queue:
+                        msg += f" - Plex metadata on {len(meta_queue)} file(s)"
+                    if tmdb_plan:
+                        msg += f" - TMDB NFOs on {ok} episode(s)"
+                        if fail:
+                            msg += f", {fail} failed"
+                        if skipped:
+                            msg += f", {skipped} skipped"
+                    if tmdb_unparsed:
+                        msg += f" ({tmdb_unparsed} file(s) had no SxxExx - numbered in order)"
+                    if skipped_meta:
+                        msg += f" ({skipped_meta} non-MKV moved without metadata)"
+                    note = " | " + "; ".join(notes[:3]) if notes else ""
+                    toast(msg + note, "warn" if (fail or notes) else "ok", seconds=9)
+                    status_var.set(msg + note)
+                    set_tab_status("Rename", "warn" if (fail or notes) else "ok")
+                root.after(0, finish)
+
+            def start_tmdb() -> None:
+                api_key = (load_settings().get("tmdb_api_key") or "").strip()
+                if not api_key:
+                    from tkinter import simpledialog
+                    api_key = (simpledialog.askstring(
+                        "TMDB API key",
+                        "Episode metadata comes from TheMovieDatabase.\n\n"
+                        "Sign in at themoviedb.org, then open:\n"
+                        "https://www.themoviedb.org/settings/api\n\n"
+                        "Either works - paste whichever you have:\n"
+                        "  - the long 'API Read Access Token' (starts with eyJ...)\n"
+                        "  - or the 32-character 'API Key (v3 auth)'\n\n"
+                        "Saved in settings.json, only sent to themoviedb.org.",
+                        parent=root) or "").strip()
+                    if not api_key:
+                        status_var.set("TMDB skipped - no API key entered.")
+                        return
+                    save_setting("tmdb_api_key", api_key)
+                set_tab_status("Rename", "busy")
+                job_start("Rename", "TMDB episode metadata")
+                mk_thread(lambda: tmdb_work(api_key)).start()
+
+            if tmdb_plan:
+                start_tmdb()
+            elif meta_queue:
+                set_tab_status("Rename", "busy")
+                job_start("Rename", f"writing metadata for {len(meta_queue)} file(s)")
+                mk_thread(meta_work).start()
+            else:
+                msg = f"Built library: {done} episode(s)"
+                if skipped_meta:
+                    msg += f" ({skipped_meta} non-MKV moved without metadata)"
+                toast(msg, "ok" if done else "info")
+                status_var.set(f"Moved {done} file(s) into {plan[0][1].parent.parent.name}/")
+                scan()
 
         def undo_last() -> None:
             if not state["history"]:
@@ -7537,6 +8072,7 @@ def build_idx(parent) -> None:
     ttk.Button(bottom, text="Download selected", style="Accent.TButton", command=_download_selected).pack(side="left")
     ttk.Button(bottom, text="Copy URLs", command=_copy_url).pack(side="left", padx=8)
     ttk.Label(bottom, textvariable=status_var, foreground=T("disabled")).pack(side="left", padx=(12, 0))
+
 
 
 def build_compress(parent) -> None:
@@ -9379,86 +9915,14 @@ def build_settings(parent) -> None:
         text="Saves any errors the app ran into this session to a text file.")
     err_note.grid(row=14, column=0, sticky="w")
 
-    ttk.Label(frm, text="Updates", font=("Segoe UI", 13, "bold")).grid(row=16, column=0, sticky="w", pady=(18, 4))
+    ttk.Label(frm, text="About", font=("Segoe UI", 13, "bold")).grid(row=16, column=0, sticky="w", pady=(18, 4))
     ttk.Label(frm, text=f"Version {APP_VERSION}").grid(row=17, column=0, sticky="w")
-    upd_status = tk.StringVar(value="Checking for updates...")
-    ttk.Label(frm, textvariable=upd_status, foreground=T("disabled")).grid(row=18, column=0, sticky="w")
-    upd_btn = ttk.Button(frm, text="Update now", command=lambda: on_click_update())  # defined below
-    upd_btn.grid(row=19, column=0, sticky="w", pady=(6, 0))
+    ttk.Label(
+        frm, foreground=T("disabled"), font=("Segoe UI", 9),
+        text="Updates are announced manually on the GitHub releases page.\n"
+             "This app never checks for, downloads, or installs updates by itself.",
+    ).grid(row=18, column=0, sticky="w", pady=(4, 0))
 
-    def on_update_now() -> None:
-        if LITE:
-            toast("Updates are disabled in the lite build", "info")
-            return
-        if not UPDATE.get("checked") or not UPDATE.get("ok"):
-            upd_status.set("Checking for updates...")
-
-            def check() -> None:
-                check_update()
-                root.after(0, refresh_upd_status)
-
-            threading.Thread(target=check, daemon=True).start()
-            return
-        if UPDATE.get("available"):
-            do_update(root)
-        else:
-            toast(f"You are on the latest version ({APP_VERSION})", "ok")
-
-    def refresh_upd_status() -> None:
-        step = UPDATE.get("step", "")
-        if step and not step.startswith("FAILED"):
-            upd_status.set(f"Updating: {step}")
-            return
-        if UPDATE.get("available"):
-            upd_status.set(f"Update available: {UPDATE['version']}")
-            upd_btn.configure(text=f"Update to {UPDATE['version']}", state="normal")
-        elif not UPDATE.get("checked"):
-            upd_status.set("Checking for updates...")
-            upd_btn.configure(state="normal")
-        elif UPDATE.get("ok"):
-            upd_status.set(f"Up to date ({APP_VERSION})")
-            upd_btn.configure(state="normal")
-        else:
-            upd_status.set("Could not reach the update feed")
-            upd_btn.configure(state="normal")
-
-    def on_click_update() -> None:
-        # the button must always react visibly, even mid-check
-        if LITE:
-            toast("Updates are disabled in the lite build", "info")
-            return
-        if UPDATE.get("available"):
-            upd_btn.configure(state="disabled")
-            upd_status.set("Updating: starting...")
-            do_update(root)
-        elif not UPDATE.get("checked"):
-            upd_status.set("Checking for updates...")
-            upd_btn.configure(state="disabled")
-
-            def check() -> None:
-                check_update()
-                root.after(0, refresh_upd_status)
-
-            threading.Thread(target=check, daemon=True).start()
-        else:
-            toast(f"You are on the latest version ({APP_VERSION})", "ok")
-
-    # keep the status line live while an update downloads/installs
-    def _step_watch() -> None:
-        try:
-            if not upd_btn.winfo_exists():
-                return
-            step = UPDATE.get("step", "")
-            if step and not step.startswith("FAILED"):
-                upd_status.set(f"Updating: {step}")
-            else:
-                refresh_upd_status()
-        except Exception:
-            return
-        root.after(500, _step_watch)
-
-    UPDATE_REFRESH.append(refresh_upd_status)
-    root.after(1000, _step_watch)
 
     ttk.Label(frm, text="_Suq", foreground=T("disabled"), font=("Segoe UI", 9)).grid(
         row=99, column=0, sticky="se", pady=(20, 0)
@@ -9796,20 +10260,6 @@ def launch_app() -> None:
         quit_app(root)
 
     root.protocol("WM_DELETE_WINDOW", on_close)
-
-    # updates: clean leftovers, then quietly check the feed in the background
-    _cleanup_old_exe()
-
-    def _auto_check() -> None:
-        check_update()
-        for hook in UPDATE_REFRESH:
-            root.after(0, hook)
-        if UPDATE.get("available"):
-            root.after(0, lambda: toast(
-                f"suq_multitool {UPDATE['version']} is available - see Settings > Updates", "info"))
-
-    if not LITE:  # the lite build never phones home on startup
-        threading.Thread(target=_auto_check, daemon=True).start()
 
     root.resizable(True, True)  # the user can resize freely; the size is remembered
     if not restore_geometry(root):
