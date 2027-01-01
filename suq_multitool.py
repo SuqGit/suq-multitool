@@ -38,7 +38,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.14"
+APP_VERSION = "1.5.15"
 # LITE mode (set by the suq_multitool_lite entry script): drops the tray
 # and the heavy-dependency tabs (Transfer.it, Upload, Mega) so the build
 # stays small and fast on very old hardware.
@@ -5691,30 +5691,79 @@ def _unescape(s: str) -> str:
     return _html.unescape(s)
 
 
+# one persistent HTTPS connection per thread: the TLS handshake to Cloudflare
+# costs 300-800ms, and doing it fresh for every folder listing dominated the
+# fetch time. Reusing the connection cuts that entirely - same request rate,
+# less waiting. Thread-local so the parallel workers each get their own.
+_idx_conn_local = threading.local()
+
+
+def _idx_conn():
+    """Get (or open) this thread's keep-alive connection to the index."""
+    import http.client
+    conn = getattr(_idx_conn_local, "conn", None)
+    if conn is None:
+        conn = http.client.HTTPSConnection("a.111477.xyz", timeout=60)
+        _idx_conn_local.conn = conn
+    return conn
+
+
+def _idx_conn_reset():
+    """Drop this thread's connection (after an error) so the next fetch
+    opens a fresh one."""
+    conn = getattr(_idx_conn_local, "conn", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        _idx_conn_local.conn = None
+
+
 def idx_fetch(url: str, retries: int = 4) -> str:
-    """Fetch one index page with retries. The site is Cloudflare-fronted and
-    rate-limits hard (429) when pushed; we send a browser UA and back off
-    patiently on 429/5xx so a search survives the limit instead of dying."""
+    """Fetch one index page with retries, over a reused keep-alive connection
+    and gzip compression (the Movies listing is 11.5 MB raw; gzip cuts it to
+    ~1.5 MB). The site is Cloudflare-fronted and rate-limits hard (429) when
+    pushed; we back off patiently so a search survives the limit."""
+    import gzip as _gzip
+    import http.client as _hc
+    from urllib.parse import urlsplit
     last_exc: Exception | None = None
     for attempt in range(retries):
         try:
-            req = urllib.request.Request(url, headers={
+            parts = urlsplit(url)
+            conn = _idx_conn()
+            conn.request("GET", parts.path + ("?" + parts.query if parts.query else ""),
+                         headers={
                 "User-Agent": UA,
+                "Host": parts.netloc,
                 "Accept": "text/html,application/xhtml+xml",
                 "Accept-Language": "en-US,en;q=0.9",
+                "Accept-Encoding": "gzip",
+                "Connection": "keep-alive",
             })
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                return resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            last_exc = exc
-            if exc.code in (429, 500, 502, 503):
-                # 429 means "slow down" - back off hard, the site recovers in
-                # seconds but punishes repeated hammering with longer bans.
+            resp = conn.getresponse()
+            body = resp.read()
+            if resp.getheader("Content-Encoding", "") == "gzip":
+                body = _gzip.decompress(body)
+            if resp.status in (429, 500, 502, 503):
+                last_exc = OSError(f"HTTP {resp.status}")
+                _idx_conn_reset()  # fresh connection after a limit
                 time.sleep(3 + attempt * 5)
                 continue
-            raise
+            if resp.status >= 400:
+                raise OSError(f"HTTP {resp.status} for {url}")
+            return body.decode("utf-8", errors="replace")
+        except (OSError, _hc.HTTPException) as exc:
+            last_exc = exc
+            _idx_conn_reset()
+            if isinstance(exc, OSError) and "429" in str(exc):
+                time.sleep(3 + attempt * 5)
+            else:
+                time.sleep(1 + attempt * 2)
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
+            _idx_conn_reset()
             time.sleep(1 + attempt * 2)
     raise OSError(f"index fetch failed after {retries} tries: {last_exc}")
 
@@ -5759,18 +5808,28 @@ def idx_browse(path: str = "") -> list[dict]:
 
 def _load_cache(cache_path) -> dict:
     """Load the folder cache. Supports the gzip format used since 1.5.12 and
-    the plain-JSON files older versions wrote."""
+    the plain-JSON files older versions wrote. Empty listings are dropped on
+    load: an empty entry means a fetch that hit a Cloudflare challenge page
+    (1.5.14 bug), not a genuinely empty folder - keeping them would poison
+    every later search with "0 results"."""
     if not cache_path or not Path(cache_path).exists():
         return {}
+    cache: dict = {}
     try:
         import gzip
         with gzip.open(cache_path, "rt", encoding="utf-8") as f:
-            return json.loads(f.read())
+            cache = json.loads(f.read())
     except Exception:  # noqa: BLE001 - not gzip (or corrupt): try plain
         try:
-            return json.loads(Path(cache_path).read_text(encoding="utf-8"))
+            cache = json.loads(Path(cache_path).read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             return {}
+    # purge poisoned empty listings
+    for sec in list(cache):
+        cache[sec] = {k: v for k, v in cache[sec].items() if v}
+        if not cache[sec]:
+            del cache[sec]
+    return cache
 
 
 def _save_cache(cache: dict, cache_path) -> None:
@@ -5796,9 +5855,16 @@ def idx_deep_sync(sections: tuple = IDX_SECTIONS, cache_path=None,
     """Walk the whole index and cache EVERY folder listing on disk, so all
     later searches are fully local: instant and offline. Resumable - folders
     already cached cost nothing, so an interrupted sync picks up where it
-    stopped. Saves periodically so progress survives cancel/crash."""
+    stopped. Saves periodically so progress survives cancel/crash.
+
+    Returns (fetched, failed): failed counts folders we could not retrieve
+    (site unreachable / rate-limited / challenge page), so the caller can
+    report an honest result instead of claiming success after doing nothing.
+    An empty top-level listing is NEVER cached - that means the parse hit a
+    Cloudflare challenge, not an empty section (the 1.5.14 bug)."""
     cache = _load_cache(cache_path)
     fetched = 0
+    failed = 0
     since_save = 0
     t0 = time.time()
     last_report = 0.0
@@ -5810,6 +5876,10 @@ def idx_deep_sync(sections: tuple = IDX_SECTIONS, cache_path=None,
             try:
                 top = idx_browse(f"/{sec}/")
             except OSError:
+                failed += 1
+                continue
+            if not top:  # challenge page / unparseable - do not cache empty
+                failed += 1
                 continue
             cache.setdefault(sec, {})[f"/{sec}/"] = top
         # BFS over every folder: fetch missing listings, queue their subdirs
@@ -5818,7 +5888,7 @@ def idx_deep_sync(sections: tuple = IDX_SECTIONS, cache_path=None,
         while queue:
             if cancel and cancel():
                 _save_cache(cache, cache_path)
-                return fetched
+                return fetched, failed
             batch = queue[: workers * 4]
             del queue[: workers * 4]
             batch = [u for u in batch if u not in cache.get(sec, {})]
@@ -5832,6 +5902,10 @@ def idx_deep_sync(sections: tuple = IDX_SECTIONS, cache_path=None,
                     try:
                         sub = fut.result()
                     except Exception:  # noqa: BLE001
+                        failed += 1
+                        continue
+                    if not sub:  # unparseable page - don't poison the cache
+                        failed += 1
                         continue
                     cache.setdefault(sec, {})[u] = sub
                     fetched += 1
@@ -5858,7 +5932,7 @@ def idx_deep_sync(sections: tuple = IDX_SECTIONS, cache_path=None,
                 _save_cache(cache, cache_path)
                 since_save = 0
     _save_cache(cache, cache_path)
-    return fetched
+    return fetched, failed
 
 
 def idx_search(query: str, sections: tuple = IDX_SECTIONS,
@@ -5906,7 +5980,7 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
             if progress:
                 progress(f"Listing {label}...", 0, 1)
             top = _fetch(f"/{sec}/")
-            if top is None:
+            if not top:  # None = failed, [] = unparseable - never cache empty
                 continue
             cache.setdefault(sec, {})[f"/{sec}/"] = top
         dirs = [e for e in top if e["is_dir"]]
@@ -5958,7 +6032,7 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
                         sub = fut.result()
                     except Exception:  # noqa: BLE001
                         sub = None
-                    if sub is None:
+                    if not sub:  # None = fetch failed, [] = unparseable page
                         continue
                     cache.setdefault(sec, {})[u] = sub
 
@@ -6004,8 +6078,10 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
 
 def idx_cache_folder(sec: str, path: str, entries: list[dict],
                      cache_path: Path | None) -> None:
-    """Store one folder listing in the on-disk cache (used after browsing)."""
-    if not cache_path:
+    """Store one folder listing in the on-disk cache (used after browsing).
+    Empty listings are never stored - an empty result means the page could
+    not be parsed (Cloudflare challenge), not an empty folder."""
+    if not cache_path or not entries:
         return
     cache = _load_cache(cache_path)
     cache.setdefault(sec, {})[path] = entries
@@ -8195,6 +8271,11 @@ def build_idx(parent) -> None:
                     except OSError as exc:
                         root.after(0, lambda e=exc: toast(f"Sync failed: {e}", "fail", seconds=8))
                         continue
+                    if not top:  # challenge page - keep the good cached copy
+                        root.after(0, lambda l=label: toast(
+                            f"Sync: could not read the {l} listing (site may be "
+                            f"rate-limiting) - kept the previous copy.", "warn", seconds=8))
+                        continue
                     old_urls = {e["url"] for e in cache.get(sec, {}).get(f"/{sec}/", [])}
                     n_new += sum(1 for e in top if e["url"] not in old_urls)
                     cache.setdefault(sec, {})[f"/{sec}/"] = top
@@ -8234,14 +8315,29 @@ def build_idx(parent) -> None:
 
         def work() -> None:
             try:
-                n = idx_deep_sync(cache_path=cache_file,
-                                  progress=lambda m, d, t: root.after(0, lambda: _sync_progress(m, d, t)),
-                                  cancel=lambda: state["cancel"])
-                root.after(0, lambda: (
-                    status_var.set(f"Deep sync done - {n} new folder(s) cached. "
-                                   f"Searches are now instant and offline."),
-                    toast(f"Deep sync complete: {n} folder(s) cached locally.",
-                          "ok", seconds=8)))
+                n, failed = idx_deep_sync(cache_path=cache_file,
+                                          progress=lambda m, d, t: root.after(0, lambda: _sync_progress(m, d, t)),
+                                          cancel=lambda: state["cancel"])
+                # honest reporting: "done" only when we actually fetched
+                # something or genuinely had nothing left to do
+                if n == 0 and failed > 0:
+                    root.after(0, lambda: (
+                        status_var.set(f"Deep sync could not fetch anything "
+                                       f"({failed} fetch(es) failed) - try again later."),
+                        toast(f"Deep sync failed: the site could not be reached "
+                              f"({failed} fetch(es)). It may be down or rate-limiting.",
+                              "fail", seconds=10)))
+                elif n == 0:
+                    root.after(0, lambda: (
+                        status_var.set("Deep sync: already up to date - nothing new to fetch."),
+                        toast("Index already up to date.", "ok", seconds=5)))
+                else:
+                    extra = f" ({failed} folder(s) failed, will retry next run)" if failed else ""
+                    root.after(0, lambda e=extra: (
+                        status_var.set(f"Deep sync done - {n} new folder(s) cached{e}. "
+                                       f"Searches are now instant and offline."),
+                        toast(f"Deep sync: {n} folder(s) cached locally.{e}",
+                              "ok" if not failed else "warn", seconds=8)))
             except Exception as exc:  # noqa: BLE001
                 root.after(0, lambda: (
                     status_var.set(f"Deep sync stopped: {exc}"),

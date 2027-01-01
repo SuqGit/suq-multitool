@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.14** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest)
+**Current version: 1.5.15** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest)
 
 > Docs updated: TitanCloud tab is now fully working (was "coming soon"), plus full walkthroughs for the 111477, Compress and Quick tabs.
 
@@ -285,6 +285,21 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.15 patch notes
+
+**111477: fixed the "Deep sync done - 0 folders" bug + faster fetches**
+
+*The bug:* when the site answered with a Cloudflare challenge page instead of a directory listing, the parser found zero rows and the code accepted that as a legitimate empty folder. Deep sync then reported "done - 0 new folders cached" while having fetched nothing - and worse, it *cached the empty result*, poisoning the local index so searches returned 0 results and later syncs claimed "up to date". Fetch errors were also silently swallowed, making "site unreachable" indistinguishable from "all done".
+
+*The fix:*
+- Empty listings are never cached - deep sync, quick sync, search and browse all reject them. A challenge page can't poison the index anymore.
+- Already-poisoned caches self-heal: empty entries are dropped automatically when the cache loads. No manual delete needed.
+- Honest reporting: deep sync now counts failures and says so - "could not fetch anything (N fetches failed)" as a red toast instead of a fake success. Quick sync on a challenge page keeps the previous good copy and warns.
+
+*Faster fetches:*
+- Keep-alive connections: every folder fetch used to pay a fresh 300-800ms TLS handshake to Cloudflare. Threads now reuse one persistent connection - measured 0.2s -> 0.07s per reused request. Same request rate to the site, less waiting.
+- Gzip: the Movies listing is an 11.5 MB page fetched raw; requests now ask for gzip (~8x less data when the site honors it).
 
 ## 1.5.14 patch notes
 
