@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.12** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest)
+**Current version: 1.5.13** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest)
 
 > Docs updated: TitanCloud tab is now fully working (was "coming soon"), plus full walkthroughs for the 111477, Compress and Quick tabs.
 
@@ -285,6 +285,13 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.13 patch notes
+
+**111477: local index mirror + Sync button**
+- **Deep sync** button: downloads a local copy of the whole site index (every folder listing) so all searches become instant and work offline. Resumable (cancel and re-run anytime, it picks up where it stopped), incremental after the first run (later syncs only fetch new folders), and gzipped on disk (~6 MB for the entire catalog).
+- **Sync** button: quick refresh of the top-level Movies/Shows listings in seconds, so brand-new titles show up in searches without waiting for a full deep sync.
+- The on-disk cache is now gzip-compressed and written atomically (a crash mid-save can't corrupt it); caches from older versions still load and migrate automatically.
 
 ## 1.5.12 patch notes
 

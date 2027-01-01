@@ -38,7 +38,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.12"
+APP_VERSION = "1.5.13"
 # LITE mode (set by the suq_multitool_lite entry script): drops the tray
 # and the heavy-dependency tabs (Transfer.it, Upload, Mega) so the build
 # stays small and fast on very old hardware.
@@ -5755,6 +5755,99 @@ def idx_browse(path: str = "") -> list[dict]:
     return idx_parse(html)
 
 
+# ---- on-disk cache (gzip-compressed, atomic writes) ------------------------
+
+def _load_cache(cache_path) -> dict:
+    """Load the folder cache. Supports the gzip format used since 1.5.12 and
+    the plain-JSON files older versions wrote."""
+    if not cache_path or not Path(cache_path).exists():
+        return {}
+    try:
+        import gzip
+        with gzip.open(cache_path, "rt", encoding="utf-8") as f:
+            return json.loads(f.read())
+    except Exception:  # noqa: BLE001 - not gzip (or corrupt): try plain
+        try:
+            return json.loads(Path(cache_path).read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return {}
+
+
+def _save_cache(cache: dict, cache_path) -> None:
+    """Save the folder cache gzipped + atomically (write tmp, then replace),
+    so a crash mid-write can't corrupt the mirror."""
+    if not cache_path:
+        return
+    try:
+        import gzip
+        cache_path = Path(cache_path)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_suffix(".tmp")
+        with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=6) as f:
+            f.write(json.dumps(cache, separators=(",", ":")))
+        os.replace(tmp, cache_path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def idx_deep_sync(sections: tuple = IDX_SECTIONS, cache_path=None,
+                  progress=None, cancel=None,
+                  workers: int = IDX_WORKERS) -> int:
+    """Walk the whole index and cache EVERY folder listing on disk, so all
+    later searches are fully local: instant and offline. Resumable - folders
+    already cached cost nothing, so an interrupted sync picks up where it
+    stopped. Saves periodically so progress survives cancel/crash."""
+    cache = _load_cache(cache_path)
+    fetched = 0
+    since_save = 0
+    for sec, label in sections:
+        top = cache.get(sec, {}).get(f"/{sec}/")
+        if not top:
+            if progress:
+                progress(f"Deep sync: listing {label}...", 0, 0)
+            try:
+                top = idx_browse(f"/{sec}/")
+            except OSError:
+                continue
+            cache.setdefault(sec, {})[f"/{sec}/"] = top
+        # BFS over every folder: fetch missing listings, queue their subdirs
+        queue = [e["url"] for e in top if e["is_dir"]]
+        queued: set[str] = set(queue)
+        while queue:
+            if cancel and cancel():
+                _save_cache(cache, cache_path)
+                return fetched
+            batch = queue[: workers * 4]
+            del queue[: workers * 4]
+            batch = [u for u in batch if u not in cache.get(sec, {})]
+            if not batch:
+                continue
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = {pool.submit(idx_browse, u): u for u in batch}
+                for fut in as_completed(futs):
+                    u = futs[fut]
+                    queued.discard(u)
+                    try:
+                        sub = fut.result()
+                    except Exception:  # noqa: BLE001
+                        continue
+                    cache.setdefault(sec, {})[u] = sub
+                    fetched += 1
+                    since_save += 1
+                    for e in sub:
+                        if e["is_dir"] and e["url"] not in cache.get(sec, {}) \
+                                and e["url"] not in queued:
+                            queue.append(e["url"])
+                            queued.add(e["url"])
+                    if progress and fetched % 25 == 0:
+                        progress(f"Deep sync: {fetched} folder(s) cached...", fetched, 0)
+            if since_save >= 200:
+                _save_cache(cache, cache_path)
+                since_save = 0
+    _save_cache(cache, cache_path)
+    return fetched
+
+
 def idx_search(query: str, sections: tuple = IDX_SECTIONS,
                max_dirs: int = 250, progress=None, cache_path: Path | None = None,
                cancel=None) -> list[dict]:
@@ -5778,13 +5871,7 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
     seen: set[str] = set()
 
     # ---- load folder cache ----
-    cache: dict[str, dict[str, list[dict]]] = {}
-    if cache_path and cache_path.exists():
-        try:
-            import json as _json
-            cache = _json.loads(cache_path.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            cache = {}
+    cache: dict[str, dict[str, list[dict]]] = _load_cache(cache_path)
 
     def _fetch(path: str) -> list[dict] | None:
         """One folder listing: cache first, network only if missing."""
@@ -5896,13 +5983,7 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
                             found.append(e2)
 
     # ---- save cache (merged with old, so nothing fetched is lost) ----
-    if cache_path:
-        try:
-            import json as _json
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(_json.dumps(cache), encoding="utf-8")
-        except Exception:  # noqa: BLE001
-            pass
+    _save_cache(cache, cache_path)
     if progress:
         progress("Search done", 1, 1)
     return found
@@ -5913,16 +5994,9 @@ def idx_cache_folder(sec: str, path: str, entries: list[dict],
     """Store one folder listing in the on-disk cache (used after browsing)."""
     if not cache_path:
         return
-    try:
-        import json as _json
-        cache = {}
-        if cache_path.exists():
-            cache = _json.loads(cache_path.read_text(encoding="utf-8"))
-        cache.setdefault(sec, {})[path] = entries
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(_json.dumps(cache), encoding="utf-8")
-    except Exception:  # noqa: BLE001
-        pass
+    cache = _load_cache(cache_path)
+    cache.setdefault(sec, {})[path] = entries
+    _save_cache(cache, cache_path)
 
 
 # --- ffmpeg target-size compression ----------------------------------------
@@ -8062,9 +8136,9 @@ def build_idx(parent) -> None:
         import webbrowser
         webbrowser.open(IDX_BASE + entries[0]["url"])
 
-    write_note = ("Search scans the Movies + Shows listings (first run is slow - it walks the "
-                  "sections). Download uses the site's proxy: 1 connection per file, ~2 files "
-                  "at a time, ~30 downloads/IP quota.")
+    write_note = ("Sync = quick refresh of new titles (seconds). Deep sync = mirror the whole "
+                  "index locally once, then searches are instant and offline. Downloads use the "
+                  "site's proxy: 1 connection per file, ~2 files at a time, ~30 downloads/IP quota.")
     status_var.set(write_note)
     brow = ttk.Frame(frm)
     brow.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 8))
@@ -8083,6 +8157,91 @@ def build_idx(parent) -> None:
     ttk.Button(brow, text="Forward", command=_forward).pack(side="left", padx=6)
     ttk.Label(brow, textvariable=path_var, foreground=T("disabled"),
               font=("Consolas", 9)).pack(side="left", padx=(12, 0))
+
+    def _quick_sync() -> None:
+        """Fast refresh: re-download just the two top-level Movies/Shows
+        listings so brand-new titles show up in searches. Seconds, not
+        hours - Deep sync is for the full local mirror."""
+        if state["busy"]:
+            toast("111477 is busy - wait for it to finish, then sync.", "warn", seconds=4)
+            return
+        state["busy"] = True
+        state["cancel"] = False
+        status_var.set("Sync: refreshing top-level listings...")
+        set_tab_status("111477", "busy")
+
+        def work() -> None:
+            n_new = 0
+            try:
+                cache = _load_cache(cache_file)
+                for sec, label in IDX_SECTIONS:
+                    if state["cancel"]:
+                        break
+                    try:
+                        top = idx_browse(f"/{sec}/")
+                    except OSError as exc:
+                        root.after(0, lambda e=exc: toast(f"Sync failed: {e}", "fail", seconds=8))
+                        continue
+                    old_urls = {e["url"] for e in cache.get(sec, {}).get(f"/{sec}/", [])}
+                    n_new += sum(1 for e in top if e["url"] not in old_urls)
+                    cache.setdefault(sec, {})[f"/{sec}/"] = top
+                _save_cache(cache, cache_file)
+                root.after(0, lambda: (
+                    status_var.set(f"Sync done - {n_new} new top-level title(s). "
+                                   + ("Deep sync to pull in their folders." if n_new else "Index up to date.")),
+                    toast(f"Index synced: {n_new} new title(s) at the top level.", "ok", seconds=6)))
+            except Exception as exc:  # noqa: BLE001
+                root.after(0, lambda: (
+                    status_var.set(f"Sync failed: {exc}"),
+                    toast(f"Sync failed: {exc}", "fail", seconds=8)))
+            finally:
+                state["busy"] = False
+                root.after(0, lambda: set_tab_status("111477", "ok"))
+
+        mk_thread(work).start()
+
+    def _deep_sync() -> None:
+        """Download a local copy of the whole index so every search is
+        instant and works offline. Resumable, cancellable, polite."""
+        if state["busy"]:
+            toast("111477 is busy - wait for it to finish, then sync.", "warn", seconds=4)
+            return
+        if not messagebox.askyesno(
+                "111477 - deep sync",
+                "Download a local copy of the whole site index (every folder\n"
+                "listing) so searches become instant and work offline.\n\n"
+                "It walks the catalog politely in the background - first run\n"
+                "takes a while (hours), but you can cancel any time and it\n"
+                "resumes where it left off. Later runs only fetch new folders."):
+            return
+        state["busy"] = True
+        state["cancel"] = False
+        status_var.set("Deep sync: starting...")
+        set_tab_status("111477", "busy")
+
+        def work() -> None:
+            try:
+                n = idx_deep_sync(cache_path=cache_file,
+                                  progress=lambda m, d, t: root.after(0, lambda mm=m: status_var.set(mm)),
+                                  cancel=lambda: state["cancel"])
+                root.after(0, lambda: (
+                    status_var.set(f"Deep sync done - {n} new folder(s) cached. "
+                                   f"Searches are now instant and offline."),
+                    toast(f"Deep sync complete: {n} folder(s) cached locally.",
+                          "ok", seconds=8)))
+            except Exception as exc:  # noqa: BLE001
+                root.after(0, lambda: (
+                    status_var.set(f"Deep sync stopped: {exc}"),
+                    toast(f"Deep sync stopped: {exc}", "fail", seconds=8)))
+            finally:
+                state["busy"] = False
+                root.after(0, lambda: set_tab_status("111477", "ok"))
+
+        mk_thread(work).start()
+
+    ttk.Button(brow, text="Sync", command=_quick_sync).pack(side="left", padx=(12, 0))
+    ttk.Button(brow, text="Deep sync", command=_deep_sync).pack(side="left", padx=(6, 0))
+    ttk.Button(brow, text="Stop", command=lambda: state.__setitem__("cancel", True)).pack(side="left", padx=(6, 0))
 
     # --- results table ---
     tree_host = ttk.Frame(frm)
