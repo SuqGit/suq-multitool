@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.13** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest)
+**Current version: 1.5.14** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest)
 
 > Docs updated: TitanCloud tab is now fully working (was "coming soon"), plus full walkthroughs for the 111477, Compress and Quick tabs.
 
@@ -285,6 +285,12 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.14 patch notes
+
+**Live deep-sync progress**
+- The 111477 Deep sync now reports constantly instead of sitting on "starting...": the status line updates with folders fetched this run, the total cached across all runs, and the current rate (folders/sec).
+- A real progress bar appears under the file list while syncing - done vs (done + queued) - and disappears when the sync finishes or is stopped.
 
 ## 1.5.13 patch notes
 

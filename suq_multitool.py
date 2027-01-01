@@ -38,7 +38,7 @@ API = "https://bt7.api.mega.co.nz/cs"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) transferit-fast/1.0"
 DEFAULT_URL = ""
 
-APP_VERSION = "1.5.13"
+APP_VERSION = "1.5.14"
 # LITE mode (set by the suq_multitool_lite entry script): drops the tray
 # and the heavy-dependency tabs (Transfer.it, Upload, Mega) so the build
 # stays small and fast on very old hardware.
