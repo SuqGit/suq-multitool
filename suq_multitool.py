@@ -5691,10 +5691,10 @@ def _unescape(s: str) -> str:
     return _html.unescape(s)
 
 
-def idx_fetch(url: str, retries: int = 3) -> str:
-    """Fetch one index page with retries. The site is Cloudflare-fronted but
-    plain GETs of directory listings work; we still send a browser UA and
-    back off on 429/5xx."""
+def idx_fetch(url: str, retries: int = 4) -> str:
+    """Fetch one index page with retries. The site is Cloudflare-fronted and
+    rate-limits hard (429) when pushed; we send a browser UA and back off
+    patiently on 429/5xx so a search survives the limit instead of dying."""
     last_exc: Exception | None = None
     for attempt in range(retries):
         try:
@@ -5708,13 +5708,21 @@ def idx_fetch(url: str, retries: int = 3) -> str:
         except urllib.error.HTTPError as exc:
             last_exc = exc
             if exc.code in (429, 500, 502, 503):
-                time.sleep(2 + attempt * 3)
+                # 429 means "slow down" - back off hard, the site recovers in
+                # seconds but punishes repeated hammering with longer bans.
+                time.sleep(3 + attempt * 5)
                 continue
             raise
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
             time.sleep(1 + attempt * 2)
     raise OSError(f"index fetch failed after {retries} tries: {last_exc}")
+
+
+# small parallel burst for fetching missing folder listings: fast enough that
+# a cold search feels instant, small enough that the site's rate limiter
+# (which fires around ~6 concurrent requests) never sees a storm.
+IDX_WORKERS = 3
 
 
 def idx_parse(html: str) -> list[dict]:
@@ -5750,16 +5758,18 @@ def idx_browse(path: str = "") -> list[dict]:
 def idx_search(query: str, sections: tuple = IDX_SECTIONS,
                max_dirs: int = 250, progress=None, cache_path: Path | None = None,
                cancel=None) -> list[dict]:
-    """Search movies + shows. Two phases:
+    """Search movies + shows. Fast and cache-first:
 
-    1. Folder phase: scan the section's top-level listing (one request) and
-       match folder names against the query. Fast.
-    2. File phase: descend ONLY into matched folders (plus cached folder
-       listings) and match file names inside them.
+    1. Folder phase: the section's top-level listing (cached after the first
+       scan) is matched against the query - zero network on repeat searches.
+    2. File phase: matched folders are searched from cache instantly; only
+       folders with no cached listing are fetched, in a small parallel burst
+       (IDX_WORKERS) with patient 429 backoff, so a cold search takes
+       seconds instead of minutes and never trips the site's rate limiter.
+    3. A cached-only pass over every other folder lets episode-name queries
+       find things the user already browsed, with no network at all.
 
-    Folder listings are cached on disk (cache_path/<sec>.json) so repeat
-    searches skip phase 1 entirely. ``progress(msg, done, total)`` and
-    ``cancel()`` are optional.
+    ``progress(msg, done, total)`` and ``cancel()`` are optional.
     """
     q = query.strip().lower()
     if not q:
@@ -5776,6 +5786,16 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
         except Exception:  # noqa: BLE001
             cache = {}
 
+    def _fetch(path: str) -> list[dict] | None:
+        """One folder listing: cache first, network only if missing."""
+        for d in cache.values():
+            if path in d:
+                return d[path]
+        try:
+            return idx_browse(path)
+        except OSError:
+            return None
+
     for sec, label in sections:
         if cancel and cancel():
             break
@@ -5785,9 +5805,8 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
         if not top:
             if progress:
                 progress(f"Listing {label}...", 0, 1)
-            try:
-                top = idx_browse(f"/{sec}/")
-            except OSError:
+            top = _fetch(f"/{sec}/")
+            if top is None:
                 continue
             cache.setdefault(sec, {})[f"/{sec}/"] = top
         dirs = [e for e in top if e["is_dir"]]
@@ -5799,40 +5818,65 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
         # matched folders = names contain the query
         matched = [d for d in dirs if q in d["name"].lower()]
         matched_urls = {d["url"] for d in matched}
-        # phase 2: fetch (or use cache for) each matched folder
-        for i, d in enumerate(matched, 1):
-            if cancel and cancel():
-                break
-            if progress:
-                progress(f"{label}: {d['name']} ({i}/{len(matched)})", i, len(matched))
+
+        # phase 2: collect every folder we might need (matched shows AND
+        # their season folders, since episode files live one level deeper),
+        # fetch all the missing ones in ONE parallel burst, then match
+        # everything in memory. Cache hits cost zero network; the burst is
+        # small (IDX_WORKERS) so the site's rate limiter never sees a storm.
+        need: list[str] = []
+        need_seen: set[str] = set()
+        for d in matched:
             sub = cache.get(sec, {}).get(d["url"])
-            if not sub:
-                try:
-                    sub = idx_browse(d["url"])
-                except OSError:
-                    continue
-                time.sleep(0.2)  # be polite to the index
-            cache.setdefault(sec, {})[d["url"]] = sub
+            if sub is None:
+                if d["url"] not in need_seen:
+                    need.append(d["url"]); need_seen.add(d["url"])
+                continue
+            for e in sub:
+                # season folders inside a matched show: their listings are
+                # needed too (episodes live there), fetched in the same burst
+                if e["is_dir"] and e["url"] not in matched_urls:
+                    if cache.get(sec, {}).get(e["url"]) is None and e["url"] not in need_seen:
+                        need.append(e["url"]); need_seen.add(e["url"])
+
+        if need:
+            if progress:
+                progress(f"{label}: fetching {len(need)} folder(s)...", 0, len(need))
+            done = 0
+            with ThreadPoolExecutor(max_workers=IDX_WORKERS) as pool:
+                futs = {pool.submit(_fetch, u): u for u in need}
+                for fut in as_completed(futs):
+                    if cancel and cancel():
+                        for f in futs:
+                            f.cancel()
+                        break
+                    done += 1
+                    u = futs[fut]
+                    if progress:
+                        progress(f"{label}: {u} ({done}/{len(need)})", done, len(need))
+                    try:
+                        sub = fut.result()
+                    except Exception:  # noqa: BLE001
+                        sub = None
+                    if sub is None:
+                        continue
+                    cache.setdefault(sec, {})[u] = sub
+
+        # now match everything from cache (matched folders + their seasons)
+        for d in matched:
+            sub = cache.get(sec, {}).get(d["url"], [])
             for e in sub:
                 if q in e["name"].lower() and e["url"] not in seen:
                     seen.add(e["url"])
                     e["section"] = d["name"]
                     found.append(e)
-                # one level deeper: season folders inside a matched show
                 if e["is_dir"] and e["url"] not in matched_urls:
-                    subsub = cache.get(sec, {}).get(e["url"])
-                    if not subsub:
-                        try:
-                            subsub = idx_browse(e["url"])
-                        except OSError:
-                            continue
-                        time.sleep(0.2)
-                    cache.setdefault(sec, {})[e["url"]] = subsub
-                    for e2 in subsub:
+                    for e2 in cache.get(sec, {}).get(e["url"], []):
                         if q in e2["name"].lower() and e2["url"] not in seen:
                             seen.add(e2["url"])
                             e2["section"] = f"{d['name']}/{e['name']}"
                             found.append(e2)
+
         # phase 2b: cached-only pass over ALL other folders (no network):
         # lets episode-name queries find things in folders the user already
         # browsed, even when the folder name itself doesn't match
@@ -5851,7 +5895,7 @@ def idx_search(query: str, sections: tuple = IDX_SECTIONS,
                             e2["section"] = f"{d['name']}/{e['name']}"
                             found.append(e2)
 
-    # ---- save cache (only what we fetched fresh, merged with old) ----
+    # ---- save cache (merged with old, so nothing fetched is lost) ----
     if cache_path:
         try:
             import json as _json
@@ -7831,7 +7875,7 @@ def build_idx(parent) -> None:
             return
         state["busy"] = True
         state["cancel"] = False
-        status_var.set("Searching (first scan of a section takes a minute; cached after)...")
+        status_var.set("Searching...")
         set_tab_status("111477", "busy")
 
         # scope: "all" scans both sections, otherwise just the chosen one
