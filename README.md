@@ -3,7 +3,7 @@
 A single-window toolbox for transfer.it, MEGA, Gofile, Archive.org, TitanCloud
 and YouTube downloads. One portable exe — no installer, no Python needed.
 
-**Current version: 1.5.11** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest)
+**Current version: 1.5.12** · [Download](https://github.com/SuqGit/suq-multitool/releases/latest)
 
 > Docs updated: TitanCloud tab is now fully working (was "coming soon"), plus full walkthroughs for the 111477, Compress and Quick tabs.
 
@@ -285,6 +285,13 @@ Four UI editions, each with a light and dark mode. Theme, accent colour and dark
 | Linux (Yaru) | Linux dark |
 |---|---|
 | ![Linux](screenshots/theme-linux.png) | ![Linux dark](screenshots/theme-linux-dark.png) |
+
+## 1.5.12 patch notes
+
+**111477 search is dramatically faster**
+- The search used to crawl every matched folder one at a time with pauses between requests — "dune" took 40+ seconds, broad queries minutes, and the site's rate limiter (429) often killed the search halfway, which looked like "search stopped working."
+- Now all missing folder listings (matched shows *and* their season folders) are fetched in one small parallel burst, anything already cached is matched instantly in memory, and 429s are backed off patiently instead of failing.
+- Measured: repeat searches 40s → **0.04s**; cold searches like "fallout" ~10s → **0.7s**; cancel is instant.
 
 ## 1.5.11 patch notes
 
