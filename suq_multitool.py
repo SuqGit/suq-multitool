@@ -5800,6 +5800,8 @@ def idx_deep_sync(sections: tuple = IDX_SECTIONS, cache_path=None,
     cache = _load_cache(cache_path)
     fetched = 0
     since_save = 0
+    t0 = time.time()
+    last_report = 0.0
     for sec, label in sections:
         top = cache.get(sec, {}).get(f"/{sec}/")
         if not top:
@@ -5839,8 +5841,19 @@ def idx_deep_sync(sections: tuple = IDX_SECTIONS, cache_path=None,
                                 and e["url"] not in queued:
                             queue.append(e["url"])
                             queued.add(e["url"])
-                    if progress and fetched % 25 == 0:
-                        progress(f"Deep sync: {fetched} folder(s) cached...", fetched, 0)
+                    # live progress: report often, with rate and an honest
+                    # total (done vs done+queued; the total grows as new
+                    # folders are discovered, so the bar climbs and settles)
+                    now = time.time()
+                    if progress and (fetched % 5 == 0 or now - last_report >= 10):
+                        last_report = now
+                        total = fetched + len(queue) + len(batch)
+                        elapsed = max(now - t0, 1)
+                        rate = fetched / elapsed
+                        msg = (f"Deep sync: {fetched} folder(s) this run "
+                               f"({sum(len(d) for d in cache.values()):,} cached total, "
+                               f"{rate:.1f}/s)")
+                        progress(msg, fetched, total)
             if since_save >= 200:
                 _save_cache(cache, cache_path)
                 since_save = 0
@@ -8222,7 +8235,7 @@ def build_idx(parent) -> None:
         def work() -> None:
             try:
                 n = idx_deep_sync(cache_path=cache_file,
-                                  progress=lambda m, d, t: root.after(0, lambda mm=m: status_var.set(mm)),
+                                  progress=lambda m, d, t: root.after(0, lambda: _sync_progress(m, d, t)),
                                   cancel=lambda: state["cancel"])
                 root.after(0, lambda: (
                     status_var.set(f"Deep sync done - {n} new folder(s) cached. "
@@ -8235,8 +8248,12 @@ def build_idx(parent) -> None:
                     toast(f"Deep sync stopped: {exc}", "fail", seconds=8)))
             finally:
                 state["busy"] = False
+                root.after(0, _sync_bar_off)
                 root.after(0, lambda: set_tab_status("111477", "ok"))
 
+        # show the bar while syncing (row 5, under the buttons)
+        sync_bar.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        frm.rowconfigure(5, weight=0)
         mk_thread(work).start()
 
     ttk.Button(brow, text="Sync", command=_quick_sync).pack(side="left", padx=(12, 0))
@@ -8275,6 +8292,20 @@ def build_idx(parent) -> None:
     ttk.Button(bottom, text="Download selected", style="Accent.TButton", command=_download_selected).pack(side="left")
     ttk.Button(bottom, text="Copy URLs", command=_copy_url).pack(side="left", padx=8)
     ttk.Label(bottom, textvariable=status_var, foreground=T("disabled")).pack(side="left", padx=(12, 0))
+
+    # sync progress bar (above the bottom row; only visible while syncing)
+    sync_bar = ttk.Progressbar(frm, mode="determinate")
+
+    def _sync_progress(msg: str, done: int, total: int) -> None:
+        """Called from the deep-sync worker thread via root.after."""
+        status_var.set(msg)
+        if total and total > done:
+            sync_bar.configure(maximum=total, value=done)
+        elif total:
+            sync_bar.configure(value=total)
+
+    def _sync_bar_off() -> None:
+        sync_bar.forget()
 
 
 
